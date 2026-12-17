@@ -130,11 +130,17 @@ dialog select { width: 100%; }
 .layers td.order button { margin: 0 2px 0 0; padding: 1px 7px; font-size: 11px; }
 
 /* Sound (per-layer audio) */
-fieldset.sound { border: 1px solid var(--line); border-radius: 6px; margin: 0 0 10px; padding: 8px 10px 6px; }
-fieldset.sound legend { color: var(--muted); font-size: 12px; padding: 0 4px; }
-fieldset.sound label { display: block; margin-bottom: 8px; }
-fieldset.sound label.check { display: flex; }
-fieldset.sound select { width: 100%; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin-top: 3px; }
-fieldset.sound input[type=range] { width: calc(100% - 52px); vertical-align: middle; }
-fieldset.sound .row { margin-bottom: 4px; }
-fieldset.sound .hint { color: var(--muted); font-size: 12px; margin: 4px 0 0; }
+details.sound { border: 1px solid var(--line); border-radius: 6px; margin: 0 0 10px; padding: 6px 10px; }
+details.sound[open] { padding-bottom: 8px; }
+details.sound summary { cursor: pointer; font-size: 13px; color: var(--text); list-style-position: inside; }
+details.sound summary .muted { margin-left: 8px; font-size: 12px; }
+details.sound[open] summary { margin-bottom: 8px; }
+details.sound label { display: block; }
+details.sound label.check { display: flex; margin: 8px 0; font-size: 13px; }
+details.sound .lbl { display: block; font-size: 12px; color: var(--muted); }
+details.sound .snd-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+details.sound select { width: 100%; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin-top: 3px; }
+details.sound .snd-vol { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+details.sound .snd-vol .lbl { display: inline; }
+details.sound .snd-vol input[type=range] { flex: 1; min-width: 0; }
+details.sound .snd-lib { margin: 0; }

@@ -70,22 +70,25 @@
     <div class="panel-head"><h2 id="gName">Select a graphic</h2></div>
     <p id="gDesc" class="muted"></p>
     <div id="ctlBody" hidden>
+      <form id="form" class="form" autocomplete="off"></form>
       <div class="row">
         <label class="check"><input id="skipAnim" type="checkbox"> Skip animation</label>
       </div>
-      <form id="form" class="form" autocomplete="off"></form>
-      <fieldset id="soundBox" class="sound">
-        <legend>Sound</legend>
-        <label><span class="lbl">When it comes in</span> <select id="aIn"></select></label>
-        <label><span class="lbl">When it goes out</span> <select id="aOut"></select></label>
-        <label><span class="lbl">Volume</span> <input id="aVol" type="range" min="0" max="100" value="100"> <output id="aVolOut">100%</output></label>
-        <label class="check"><input id="aLoop" type="checkbox"> Loop the "in" sound until the graphic stops</label>
-        <div class="row">
+      <details id="soundBox" class="sound">
+        <summary title="Sent out with the picture on SDI (embedded in the fill), NDI and OMT. Applies when the graphic is loaded or taken.">Sound <span id="soundSum" class="muted">None</span></summary>
+        <div class="snd-pair">
+          <label><span class="lbl">In</span> <select id="aIn"></select></label>
+          <label><span class="lbl">Out</span> <select id="aOut"></select></label>
+        </div>
+        <div class="snd-vol">
+          <span class="lbl">Volume</span> <input id="aVol" type="range" min="0" max="100" value="100"> <output id="aVolOut">100%</output>
+        </div>
+        <label class="check"><input id="aLoop" type="checkbox"> Loop "in" sound until stop</label>
+        <div class="row snd-lib">
           <label class="btn small">Add sound<input id="aUpload" type="file" accept="audio/*,.wav,.mp3,.ogg,.opus,.flac,.m4a,.aac" multiple hidden></label>
           <button id="aDelete" type="button" class="btn small danger" title="Remove the selected sound from the library">Remove selected</button>
         </div>
-        <p class="hint">Sent out with the picture on SDI (embedded in the fill), NDI and OMT. Applies when the graphic is loaded or taken.</p>
-      </fieldset>
+      </details>
       <div class="actions">
         <button id="take" class="btn take">Take</button>
         <button id="cue" class="btn">Load</button>

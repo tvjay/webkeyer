@@ -271,6 +271,7 @@ function fillSoundSelects(want) {
       ...(state.sounds || []).map((a) => h('option', { value: a.name, selected: a.name === sel[key] }, a.name)));
     s.value = (state.sounds || []).some((a) => a.name === sel[key]) ? sel[key] : '';
   }
+  updateSoundSummary();
 }
 
 function setSoundForm(g) {
@@ -279,6 +280,12 @@ function setSoundForm(g) {
   $('aVol').value = Math.round((s.volume ?? 1) * 100);
   $('aVolOut').textContent = `${$('aVol').value}%`;
   $('aLoop').checked = !!s.loop;
+  updateSoundSummary();
+}
+
+function updateSoundSummary() {
+  const i = $('aIn').value, o = $('aOut').value;
+  $('soundSum').textContent = i || o ? [i && `In: ${i}`, o && `Out: ${o}`].filter(Boolean).join(' · ') : 'None';
 }
 
 // {in, out, volume, loop}, or undefined when no sound is chosen.
@@ -294,7 +301,7 @@ async function uploadSounds(files) {
     try {
       await api('POST', `api/audio?name=${encodeURIComponent(f.name)}`, f, true);
       await loadSounds();
-      if (!$('aIn').value) $('aIn').value = f.name;
+      if (!$('aIn').value) { $('aIn').value = f.name; updateSoundSummary(); }
       toast(`Added ${f.name}`);
     } catch (e) {
       toast(`${f.name}: ${e.message}`, true);
@@ -337,7 +344,9 @@ function buildForm(schema, values) {
   form.replaceChildren();
   const props = schema?.properties || {};
   if (!Object.keys(props).length) form.append(h('p', { class: 'muted' }, 'This graphic has no fields.'));
-  for (const [k, p] of Object.entries(props)) form.append(field(k, p, values[k]));
+  // Text, number and drop-down fields first, check boxes after them (stable sort keeps the schema order within each group).
+  const entries = Object.entries(props).sort((a, b) => (a[1].type === 'boolean') - (b[1].type === 'boolean'));
+  for (const [k, p] of entries) form.append(field(k, p, values[k]));
 }
 
 function defaultOf(p) {
@@ -617,7 +626,7 @@ function init() {
   $('aUpload').addEventListener('change', (e) => { uploadSounds([...e.target.files]); e.target.value = ''; });
   $('aDelete').addEventListener('click', deleteSound);
   $('aVol').addEventListener('input', () => { $('aVolOut').textContent = `${$('aVol').value}%`; });
-  $('soundBox').addEventListener('change', () => soundData());
+  $('soundBox').addEventListener('change', () => { soundData(); updateSoundSummary(); });
   for (const b of document.querySelectorAll('.seg button')) b.addEventListener('click', () => {
     state.view = b.dataset.view;
     for (const x of document.querySelectorAll('.seg button')) x.classList.toggle('on', x === b);
