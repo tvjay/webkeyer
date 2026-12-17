@@ -1,10 +1,24 @@
 # WebKeyer
 
-HTML5 broadcast graphics in the [EBU OGraf](https://ograf.ebu.io/) format, rendered off-screen in Chromium (CEF)
-and played out through Blackmagic DeckLink cards as **SDI fill + key** for a vision mixer's keyer.
-Runs as a service on Debian 13 and is controlled from a web page (port 8400) or its HTTP API.
+**Broadcast graphics from the web, straight onto your SDI, NDI and OMT outputs.**
 
-![WebKeyer control page](screenshots/webkeyer-page.png)
+WebKeyer plays [EBU OGraf](https://ograf.ebu.io/) HTML5 graphics (lower thirds, tickers, scoreboards, clocks, bugs)
+with full transparency. It renders them off-screen in Chromium and delivers the same picture three ways at once:
+
+* **SDI fill + key** on Blackmagic DeckLink cards, for a vision mixer's keyer;
+* **NDI** with alpha, one source per channel (OBS, vMix, Studio Monitor and any NDI receiver);
+* **Open Media Transport (OMT)** with alpha, one source per channel (for example the OBS OMT plugin).
+
+It runs as a service on Debian 13. You drop OGraf `.zip` packages onto its web page (port 8400), pick a graphic, fill
+in its fields and press **Take**, or drive everything from the HTTP API. Several layers can be on air at once, a
+keyer has a live preview (key + fill, key only or fill only), and a browser-source URL lets OBS or vMix mirror the
+picture without any capture hardware.
+
+![WebKeyer control page: graphics library, live program preview with the SDI, NDI and OMT output status, and the fields of the selected Lower third](screenshots/webkeyer-page.png)
+
+*The control page: your graphics on the left, the live program preview and what is on air in the middle, and the
+fields of the selected graphic with Take, Load, Update, Stop and Clear on the right. The pills along the top show the
+running outputs.*
 
 ## Requirements
 
