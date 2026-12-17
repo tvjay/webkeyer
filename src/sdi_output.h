@@ -20,6 +20,8 @@
 #include <thread>
 #include <vector>
 
+#include "audio.h"
+
 struct VideoMode {
   const char* name;      // "1080i50"
   const char* label;     // "1080i 50"
@@ -54,6 +56,8 @@ class SdiOutput {
   bool start(const OutputSettings& s, FrameSource src, Tick tick, std::string& err);
   void stop();
   bool running() const { return running_; }
+  // Sound embedded in the fill output (48 kHz stereo, 16 bit); set before start. The key output carries none.
+  void setAudio(AudioBus* a) { audio_ = a; }
   nlohmann::ordered_json status() const;
   // Device ids this output occupies, with their role ("fill", "key", "keyer").
   std::vector<std::pair<std::string, std::string>> claims() const;
@@ -76,6 +80,11 @@ class SdiOutput {
   const VideoMode* mode_ = nullptr;
   FrameSource src_;
   Tick tick_;
+  AudioBus* audio_ = nullptr;
+  AudioBus::Reader reader_;
+  int64_t audioSent_ = 0;   // samples scheduled so far (stream time of the next audio)
+  std::vector<float> pcm_;
+  std::vector<int16_t> pcm16_;
   std::vector<std::unique_ptr<Lane>> lanes_;  // [0] = fill (master), [1] = key (dual mode)
   std::vector<uint8_t> latest_;
   std::atomic<int64_t> workUs_{0};  // time to prepare the last output frame(s)

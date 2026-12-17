@@ -99,6 +99,7 @@ bool NdiOutput::start(const std::string& name, int width, int height, int rateN,
   name_ = name, w_ = width, h_ = height, rateN_ = rateN, rateD_ = rateD;
   src_ = std::move(src), tick_ = std::move(tick);
   frames_ = 0, connections_ = 0;
+  if (audio_) audio_->start(reader_);
   {
     std::lock_guard<std::mutex> l(mu_);
     error_.clear();
@@ -126,9 +127,22 @@ void NdiOutput::run() {
   const uint32_t* recip = recipTable();
   NDIlib_video_frame_v2_t vf(w_, h_, NDIlib_FourCC_video_type_BGRA, rateN_, rateD_, (float)w_ / (float)h_,
                              NDIlib_frame_format_type_progressive, NDIlib_send_timecode_synthesize, out.data(), w_ * 4);
+  // Audio: planar 32-bit float (FLTP), the samples of this video frame (800/801 at 59.94, exact over time).
+  std::vector<float> pcm;
+  int64_t frameNo = 0, sent = 0;
   while (!stopReq_) {
     if (tick_) tick_();
     src_(in);
+    if (audio_) {
+      int64_t upTo = audioSamplesUpTo(++frameNo, rateN_, rateD_);
+      int n = (int)(upTo - sent);
+      sent = upTo;
+      pcm.assign((size_t)n * 2, 0.f);
+      audio_->pull(reader_, pcm.data(), pcm.data() + n, n);
+      NDIlib_audio_frame_v3_t af(kAudioRate, 2, n, NDIlib_send_timecode_synthesize, NDIlib_FourCC_audio_type_FLTP,
+                                 (uint8_t*)pcm.data(), n * (int)sizeof(float));
+      lib->send_send_audio_v3(s, &af);
+    }
     // Premultiplied BGRA from the renderer -> straight BGRA, which is what NDI carries.
     const uint8_t* p = in.data();
     uint8_t* d = out.data();

@@ -185,6 +185,51 @@ json devicesJson() {
   return {{"devices", devs}, {"modes", modes}};
 }
 
+// ---- sound library (files a layer can play when it goes in or out) ----
+
+std::string audioDir() { return gCfg.stateDir + "/audio"; }
+
+bool okAudioName(const std::string& n) {
+  if (n.empty() || n.size() > 100 || n[0] == '.') return false;
+  for (unsigned char c : n)
+    if (!(isalnum(c) || c == '.' || c == '_' || c == '-' || c == ' ' || c == '(' || c == ')')) return false;
+  size_t dot = n.rfind('.');
+  if (dot == std::string::npos) return false;
+  std::string ext = n.substr(dot + 1);
+  for (auto& c : ext) c = (char)tolower((unsigned char)c);
+  for (const char* e : {"wav", "mp3", "ogg", "opus", "flac", "m4a", "aac"})
+    if (ext == e) return true;
+  return false;
+}
+
+json audioList() {
+  json a = json::array();
+  std::error_code ec;
+  for (auto& e : fs::directory_iterator(audioDir(), ec)) {
+    std::string n = e.path().filename().string();
+    if (e.is_regular_file(ec) && okAudioName(n)) a.push_back({{"name", n}, {"size", (int64_t)e.file_size(ec)}});
+  }
+  std::sort(a.begin(), a.end(), [](const json& x, const json& y) { return x.value("name", "") < y.value("name", ""); });
+  return a;
+}
+
+// {in, out, volume, loop} as sent by the control page: only known files and sane values go on.
+json cleanAudio(const json& in, std::string& err) {
+  json out = json::object();
+  if (!in.is_object()) return out;
+  for (const char* k : {"in", "out"}) {
+    std::string f = in.value(k, "");
+    if (f.empty()) continue;
+    if (!okAudioName(f) || !fs::exists(fs::path(audioDir()) / f)) return err = "no such sound: " + f, json::object();
+    out[k] = f;
+  }
+  if (out.empty()) return out;
+  double v = in.contains("volume") && in["volume"].is_number() ? in["volume"].get<double>() : 1.0;
+  out["volume"] = std::max(0.0, std::min(1.0, v));
+  out["loop"] = in.value("loop", false);
+  return out;
+}
+
 // ---- layer commands ----
 
 json fillDefaults(const json& schema, json data) {
@@ -206,9 +251,13 @@ HttpResponse layerOp(const std::shared_ptr<Channel>& ch, int layer, const std::s
     Graphic g;
     if (!gStore->find(gid, g)) return HttpResponse::error(404, "no such graphic: " + gid);
     json data = fillDefaults(g.manifest.value("schema", json::object()), body.value("data", json::object()));
+    std::string aerr;
+    json audio = cleanAudio(body.value("audio", json::object()), aerr);
+    if (!aerr.empty()) return HttpResponse::error(400, aerr);
     cmd["op"] = "load";
     cmd["url"] = g.mainUrl();
     cmd["data"] = data;
+    cmd["audio"] = audio;
     cmd["fps"] = ch->fps();
     r = ch->command(cmd, 15000);
     if (!r.value("ok", false)) return HttpResponse::json(r.dump(), 409);
@@ -216,6 +265,7 @@ HttpResponse layerOp(const std::shared_ptr<Channel>& ch, int layer, const std::s
     st.graphicId = g.id;
     st.name = g.manifest.value("name", g.id);
     st.data = data;
+    st.audio = audio;
     st.state = "loaded";
     st.stepCount = g.manifest.value("stepCount", 1);
     ch->setLayer(layer, st);
@@ -259,6 +309,28 @@ HttpResponse layerOp(const std::shared_ptr<Channel>& ch, int layer, const std::s
     cmd["payload"] = body.value("payload", json::object());
     r = ch->command(cmd);
     if (!r.value("ok", false)) return HttpResponse::json(r.dump(), 409);
+  } else if (op == "move") {
+    // Stacking order: delta > 0 brings the layer forward (swaps numbers with the next higher layer),
+    // delta < 0 sends it back. The page keeps its elements; only their layer numbers change.
+    if (!have) return HttpResponse::error(409, "nothing loaded on layer " + std::to_string(layer));
+    int delta = body.value("delta", 1);
+    json s = ch->status();
+    int other = -1;
+    for (auto& ly : s["layers"]) {
+      int n = ly.value("layer", -1);
+      if (delta > 0 && n > layer && (other < 0 || n < other)) other = n;
+      if (delta < 0 && n < layer && (other < 0 || n > other)) other = n;
+    }
+    if (other < 0) return HttpResponse::json(json({{"ok", true}, {"moved", false}}).dump());
+    LayerState so;
+    if (!ch->layer(other, so)) return HttpResponse::error(409, "layer " + std::to_string(other) + " vanished");
+    cmd["op"] = "swap";
+    cmd["other"] = other;
+    r = ch->command(cmd);
+    if (!r.value("ok", false)) return HttpResponse::json(r.dump(), 409);
+    ch->setLayer(layer, so);
+    ch->setLayer(other, st);
+    return HttpResponse::json(json({{"ok", true}, {"moved", true}, {"layer", other}}).dump());
   } else if (op == "clear") {
     cmd["op"] = "clear";
     r = ch->command(cmd);
@@ -396,6 +468,32 @@ void setupRoutes(HttpServer& http) {
     if (!gStore->removePackage(r.tail, err)) return HttpResponse::error(404, err);
     return HttpResponse::json("{\"ok\":true}");
   });
+  http.route("GET", "/api/audio", [](const HttpRequest&) { return HttpResponse::json(audioList().dump()); });
+  http.route("POST", "/api/audio", [](const HttpRequest& r) {
+    std::string name = r.query.count("name") ? r.query.at("name") : "";
+    if (!okAudioName(name)) return HttpResponse::error(400, "the file name may use letters, digits, space . _ - ( ) and must end in .wav .mp3 .ogg .opus .flac .m4a or .aac");
+    if (r.body.empty()) return HttpResponse::error(400, "send the sound file as the request body");
+    std::error_code ec;
+    fs::create_directories(audioDir(), ec);
+    if (!writeFileAtomic(audioDir() + "/" + name, r.body)) return HttpResponse::error(500, "cannot save " + name);
+    fprintf(stderr, "audio: uploaded %s (%zu bytes)\n", name.c_str(), r.body.size());
+    return HttpResponse::json(json{{"ok", true}, {"name", name}}.dump());
+  });
+  http.prefix("DELETE", "/api/audio/", [](const HttpRequest& r) {
+    std::string name = HttpServer::urlDecode(r.tail);
+    std::error_code ec;
+    if (!okAudioName(name) || !fs::remove(fs::path(audioDir()) / name, ec)) return HttpResponse::error(404, "no such sound");
+    return HttpResponse::json("{\"ok\":true}");
+  });
+  http.prefix("GET", "/audio/", [](const HttpRequest& r) {
+    std::string name = HttpServer::urlDecode(r.tail);
+    if (!okAudioName(name) || !fs::exists(fs::path(audioDir()) / name)) return HttpResponse::error(404, "not found");
+    HttpResponse res;
+    res.file = audioDir() + "/" + name;
+    res.contentType = "";
+    res.cache = false;
+    return res;
+  });
   http.route("GET", "/api/channels", [](const HttpRequest&) {
     json chans = json::array();
     std::lock_guard<std::mutex> l(gChMu);
@@ -469,7 +567,6 @@ class WkApp : public CefApp, public CefBrowserProcessHandler {
     cl->AppendSwitch("disable-renderer-backgrounding");
     cl->AppendSwitch("disable-backgrounding-occluded-windows");
     cl->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
-    cl->AppendSwitch("mute-audio");
     cl->AppendSwitchWithValue("password-store", "basic");
     cl->AppendSwitch("disable-component-update");
     cl->AppendSwitch("no-first-run");

@@ -47,10 +47,26 @@ function need(n) {
   return l;
 }
 
+// Sounds attached to a layer: audio = { in, out, volume, loop } (file names in the sound library).
+// "in" starts with the first play, "out" with stop; a looping "in" sound ends when the layer stops or is
+// cleared. The server captures what this page plays and sends it out with the picture.
+function playSound(l, name, loop) {
+  const a = new Audio(new URL('/audio/' + encodeURIComponent(name), location.origin).href);
+  a.volume = Math.max(0, Math.min(1, l.audio.volume ?? 1));
+  a.loop = !!loop;
+  l.sounds.add(a);
+  a.addEventListener('ended', () => l.sounds.delete(a));
+  a.play().catch((e) => { l.sounds.delete(a); log(`warning: sound ${name}: ${e.message || e}`); });
+}
+function stopSounds(l, loopingOnly) {
+  for (const a of [...l.sounds]) if (!loopingOnly || a.loop) { a.pause(); l.sounds.delete(a); }
+}
+
 async function clearLayer(n) {
   const l = layers.get(n);
   if (!l) return;
   layers.delete(n);
+  stopSounds(l, true);   // a looping bed ends with the layer; an "out" sting still finishes
   try {
     if (typeof l.el.dispose === 'function') await withTimeout(l.el.dispose({}), 3000, 'dispose');
   } catch (e) {
@@ -87,7 +103,7 @@ const ops = {
     const el = document.createElement(tag);
     wrap.appendChild(el);
     placeLayer(wrap, c.layer);
-    const entry = { wrap, el };
+    const entry = { wrap, el, audio: c.audio || {}, sounds: new Set(), inPlayed: false };
     layers.set(c.layer, entry);
     try {
       const r = await withTimeout(el.load({
@@ -103,7 +119,12 @@ const ops = {
     }
   },
   async play(c) {
-    const { el } = need(c.layer);
+    const l = need(c.layer);
+    const { el } = l;
+    if (!l.inPlayed) {
+      l.inPlayed = true;
+      if (l.audio.in && !c.skipAnimation) playSound(l, l.audio.in, l.audio.loop);
+    }
     const p = { skipAnimation: !!c.skipAnimation };
     if (c.goto !== undefined && c.goto !== null) p.goto = c.goto;
     else p.delta = c.delta ?? 1;
@@ -114,7 +135,13 @@ const ops = {
     return checkPayload(await withTimeout(el.updateAction({ data: c.data, skipAnimation: !!c.skipAnimation }), 30000, 'update'), 'update');
   },
   async stop(c) {
-    const { el } = need(c.layer);
+    const l = need(c.layer);
+    const { el } = l;
+    if (l.inPlayed) {
+      l.inPlayed = false;
+      stopSounds(l);
+      if (l.audio.out && !c.skipAnimation) playSound(l, l.audio.out, false);
+    }
     return checkPayload(await withTimeout(el.stopAction({ skipAnimation: !!c.skipAnimation }), 30000, 'stop'), 'stop');
   },
   async custom(c) {
@@ -124,6 +151,19 @@ const ops = {
   },
   async clear(c) {
     await clearLayer(c.layer);
+    return null;
+  },
+  async swap(c) {
+    // Exchange the layer numbers (stacking order) of two loaded layers without touching the graphics.
+    const a = need(c.layer), b = need(c.other);
+    layers.set(c.layer, b);
+    layers.set(c.other, a);
+    for (const [n, e] of [[c.layer, b], [c.other, a]]) {
+      e.wrap.dataset.layer = String(n);
+      e.wrap.style.zIndex = String(n);
+    }
+    // z-index decides the stacking (layers are absolutely positioned siblings); the DOM nodes stay put so
+    // running graphics are not disconnected and restarted.
     return null;
   },
 };

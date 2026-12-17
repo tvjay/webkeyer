@@ -137,6 +137,13 @@ function renderOutStatus() {
   } else if (c.settings.omt?.enabled) {
     pills.push(h('span', { class: 'pill bad', title: c.omt?.error }, `OMT failed: ${c.omt?.error || 'not running'}`));
   }
+  if (o.running || c.ndi?.running || c.omt?.running) {
+    const outs = [o.running && o.audio && 'SDI', c.ndi?.running && 'NDI', c.omt?.running && 'OMT'].filter(Boolean).join(' + ');
+    const pk = c.audio?.active ? c.audio.peak : 0;
+    const db = pk > 0 ? Math.max(-60, Math.round(20 * Math.log10(pk))) : null;
+    pills.push(h('span', { class: `pill ${db === null ? '' : db > -1 ? 'warn' : 'ok'}`, title: `Sound goes out on: ${outs || 'none'}` },
+      db === null ? 'Audio: silent' : `Audio ${db} dB`));
+  }
   if (!c.rendererReady) pills.push(h('span', { class: 'pill warn' }, 'Renderer starting'));
   setChildren($('outStatus'), pills.map((p) => p.outerHTML).join(''), () => pills);
   $('chLabel').textContent = `· ${c.label}`;
@@ -152,10 +159,14 @@ function renderLayers() {
   const c = chan();
   const body = $('layers');
   if (!c || !c.layers.length) {
-    setChildren(body, 'empty', () => [h('tr', { class: 'empty' }, h('td', { colSpan: 4 }, 'Nothing loaded'))]);
+    setChildren(body, 'empty', () => [h('tr', { class: 'empty' }, h('td', { colSpan: 5 }, 'Nothing loaded'))]);
     return;
   }
-  setChildren(body, JSON.stringify(c.layers), () => c.layers.map((l) => h('tr', {},
+  const rows = [...c.layers].sort((a, b) => b.layer - a.layer);   // front-most layer first
+  setChildren(body, JSON.stringify(rows) + '|' + (state.selected ? layerNo() : 0), () => rows.map((l, i) => h('tr', { class: state.selected && l.layer === layerNo() ? 'target' : '' },
+    h('td', { class: 'order' },
+      h('button', { class: 'btn small', title: 'Bring forward', disabled: i === 0, onclick: () => layerOp(l.layer, 'move', { delta: 1 }) }, '\u25b2'),
+      h('button', { class: 'btn small', title: 'Send back', disabled: i === rows.length - 1, onclick: () => layerOp(l.layer, 'move', { delta: -1 }) }, '\u25bc')),
     h('td', {}, String(l.layer)),
     h('td', {}, l.name, l.stepCount > 1 ? h('span', { class: 'muted' }, ` · step ${l.step + 1}/${l.stepCount}`) : ''),
     h('td', {}, h('span', { class: `badge ${l.state}` }, l.state === 'playing' ? 'on air' : l.state)),
@@ -181,7 +192,8 @@ function editLayer(l) {
   const g = state.graphics.find((x) => x.id === l.graphicId);
   if (!g) return toast('That graphic is no longer in the library', true);
   select(g, l.data);
-  $('layerNo').value = l.layer;
+  state.editLayer = l.layer;
+  renderLayers();
 }
 
 // ---------- graphics library ----------
@@ -237,6 +249,70 @@ async function uploadFiles(files) {
   }
 }
 
+// ---------- sounds (played when a graphic comes in / goes out) ----------
+// The choice is remembered per graphic in this browser, like its field values.
+const savedSound = (id) => { try { return JSON.parse(localStorage.getItem(`wk.sound.${id}`)) || {}; } catch { return {}; } };
+
+async function loadSounds() {
+  try {
+    state.sounds = await api('GET', 'api/audio');
+  } catch (e) {
+    toast(`Sounds: ${e.message}`, true);
+    state.sounds = state.sounds || [];
+  }
+  fillSoundSelects();
+}
+
+function fillSoundSelects(want) {
+  const sel = want || { in: $('aIn').value, out: $('aOut').value };
+  for (const [id, key] of [['aIn', 'in'], ['aOut', 'out']]) {
+    const s = $(id);
+    s.replaceChildren(h('option', { value: '' }, 'No sound'),
+      ...(state.sounds || []).map((a) => h('option', { value: a.name, selected: a.name === sel[key] }, a.name)));
+    s.value = (state.sounds || []).some((a) => a.name === sel[key]) ? sel[key] : '';
+  }
+}
+
+function setSoundForm(g) {
+  const s = g ? savedSound(g.id) : {};
+  fillSoundSelects({ in: s.in || '', out: s.out || '' });
+  $('aVol').value = Math.round((s.volume ?? 1) * 100);
+  $('aVolOut').textContent = `${$('aVol').value}%`;
+  $('aLoop').checked = !!s.loop;
+}
+
+// {in, out, volume, loop}, or undefined when no sound is chosen.
+function soundData() {
+  const o = { in: $('aIn').value, out: $('aOut').value, volume: $('aVol').value / 100, loop: $('aLoop').checked };
+  if (state.selected) localStorage.setItem(`wk.sound.${state.selected.id}`, JSON.stringify(o));
+  return o.in || o.out ? o : undefined;
+}
+
+async function uploadSounds(files) {
+  for (const f of files) {
+    toast(`Uploading ${f.name}…`);
+    try {
+      await api('POST', `api/audio?name=${encodeURIComponent(f.name)}`, f, true);
+      await loadSounds();
+      if (!$('aIn').value) $('aIn').value = f.name;
+      toast(`Added ${f.name}`);
+    } catch (e) {
+      toast(`${f.name}: ${e.message}`, true);
+    }
+  }
+}
+
+async function deleteSound() {
+  const name = $('aIn').value || $('aOut').value;
+  if (!name) return toast('Choose the sound to remove in one of the lists', true);
+  if (!confirm(`Remove "${name}" from the sound library?`)) return;
+  try {
+    await api('DELETE', `api/audio/${encodeURIComponent(name)}`);
+    toast(`Removed ${name}`);
+  } catch (e) { toast(e.message, true); }
+  loadSounds();
+}
+
 // ---------- control panel / schema form ----------
 const saved = (id) => { try { return JSON.parse(localStorage.getItem(`wk.data.${id}`)) || null; } catch { return null; } };
 const save = (id, data) => localStorage.setItem(`wk.data.${id}`, JSON.stringify(data));
@@ -248,14 +324,9 @@ function select(g, data) {
   $('gName').textContent = g ? g.name : 'Select a graphic';
   $('gDesc').textContent = g ? g.description || '' : '';
   if (!g) return;
-  if (!data) {
-    const c = chan();
-    const onLayer = c?.layers.find((l) => l.graphicId === g.id);
-    let free = g.layer || 1;
-    while (!onLayer && free < 99 && c?.layers.some((l) => l.layer === free)) free++;
-    $('layerNo').value = onLayer ? onLayer.layer : free;
-  }
+  if (!data) state.editLayer = null;
   buildForm(g.schema, data || saved(g.id) || {});
+  setSoundForm(g);
   $('custom').replaceChildren(...(g.customActions || []).map((a) => h('button', {
     class: 'btn small', title: a.description || '', onclick: () => customAction(a),
   }, a.name || a.id)));
@@ -334,7 +405,16 @@ function formData() {
   return data;
 }
 
-function layerNo() { return Math.max(1, Math.min(99, parseInt($('layerNo').value, 10) || 1)); }
+// The layer the control panel acts on: the one being edited, else the layer the selected graphic is on,
+// else a new layer in front of everything.
+function layerNo() {
+  const c = chan(), g = state.selected;
+  const ls = c ? c.layers : [];
+  if (state.editLayer && ls.some((l) => l.layer === state.editLayer && (!g || l.graphicId === g.id))) return state.editLayer;
+  const on = g && ls.find((l) => l.graphicId === g.id);
+  if (on) return on.layer;
+  return Math.min(99, ls.reduce((m, l) => Math.max(m, l.layer), 0) + 1);
+}
 
 async function control(op) {
   const g = state.selected;
@@ -352,7 +432,7 @@ async function control(op) {
       if (op === 'take' && cur && cur.graphicId === g.id && cur.state === 'playing') {
         await api('POST', `api/channels/${state.channel}/layers/${layer}/update`, { data, skipAnimation: skip });
       } else {
-        await api('POST', `api/channels/${state.channel}/layers/${layer}/load`, { graphicId: g.id, data, play: op === 'take' });
+        await api('POST', `api/channels/${state.channel}/layers/${layer}/load`, { graphicId: g.id, data, audio: soundData(), play: op === 'take' });
       }
     } else if (op === 'update') {
       await api('POST', `api/channels/${state.channel}/layers/${layer}/update`, { data, skipAnimation: skip });
@@ -534,6 +614,10 @@ function init() {
   for (const ev of ['dragleave', 'drop']) document.addEventListener(ev, (e) => { e.preventDefault(); if (ev === 'drop' || e.target === document.documentElement) drop.classList.remove('over'); });
   document.addEventListener('drop', (e) => uploadFiles([...(e.dataTransfer?.files || [])]));
   $('filter').addEventListener('input', renderGraphics);
+  $('aUpload').addEventListener('change', (e) => { uploadSounds([...e.target.files]); e.target.value = ''; });
+  $('aDelete').addEventListener('click', deleteSound);
+  $('aVol').addEventListener('input', () => { $('aVolOut').textContent = `${$('aVol').value}%`; });
+  $('soundBox').addEventListener('change', () => soundData());
   for (const b of document.querySelectorAll('.seg button')) b.addEventListener('click', () => {
     state.view = b.dataset.view;
     for (const x of document.querySelectorAll('.seg button')) x.classList.toggle('on', x === b);
@@ -551,6 +635,9 @@ function init() {
   });
   $('settingsBtn').addEventListener('click', openSettings);
   $('copyUrlBtn').addEventListener('click', copyOutputUrl);
+  $('snapBtn').addEventListener('click', takeSnapshot);
+  $('snapClear').addEventListener('click', async () => { if (confirm('Delete all saved snapshots?')) { await snapTx('readwrite', (s) => s.clear()); loadSnaps(); } });
+  loadSnaps();
   $('setForm').addEventListener('change', syncSettingsForm);
   $('sLevel').addEventListener('input', () => { $('sLevelOut').textContent = $('sLevel').value; });
   $('sApply').addEventListener('click', applySettings);
@@ -577,9 +664,86 @@ function init() {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); loadGraphics(); } });
   loadDevices().then(refresh);
   loadGraphics();
+  loadSounds();
   setInterval(refresh, 1000);
   setInterval(pollPreview, 200);
   setInterval(() => { if (!document.hidden) loadGraphics(); }, 15000);
+}
+
+
+// ---------- snapshots ----------
+// Full-resolution PNGs (with alpha) of the program output, kept in this browser (IndexedDB) until deleted.
+const snapDb = new Promise((resolve, reject) => {
+  const rq = indexedDB.open('webkeyer-snapshots', 1);
+  rq.onupgradeneeded = () => rq.result.createObjectStore('snaps', { keyPath: 'id', autoIncrement: true });
+  rq.onsuccess = () => resolve(rq.result);
+  rq.onerror = () => reject(rq.error);
+});
+async function snapTx(mode, fn) {
+  const db = await snapDb;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('snaps', mode);
+    const rq = fn(tx.objectStore('snaps'));
+    tx.oncomplete = () => resolve(rq && rq.result);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+const pad2 = (n) => String(n).padStart(2, '0');
+function snapFileName(s) {
+  const d = new Date(s.time);
+  const stamp = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
+  return `webkeyer-${s.label.replace(/[^\w-]+/g, '_')}-${stamp}.png`;
+}
+function canvasBlob(c) { return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('PNG encode failed'))), 'image/png')); }
+
+async function takeSnapshot() {
+  try {
+    const ch = chan();
+    const r = await fetch(`api/channels/${state.channel}/preview?w=4096`, { cache: 'no-store' });
+    if (!r.ok) throw new Error('No picture yet');
+    const w = +r.headers.get('X-Width'), hh = +r.headers.get('X-Height');
+    const buf = new Uint8ClampedArray(await r.arrayBuffer());
+    if (buf.length !== w * hh * 4) throw new Error('Bad frame');
+    const c = document.createElement('canvas');
+    c.width = w; c.height = hh;
+    c.getContext('2d').putImageData(new ImageData(buf, w, hh), 0, 0);
+    const blob = await canvasBlob(c);
+    const t = document.createElement('canvas');
+    t.width = 192; t.height = Math.round(192 * hh / w);
+    t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
+    const thumb = await canvasBlob(t);
+    await snapTx('readwrite', (s) => s.add({ channel: state.channel, label: ch ? ch.label : `Keyer ${state.channel}`, time: Date.now(), w, h: hh, blob, thumb }));
+    toast(`Snapshot saved (${w}x${hh})`);
+    loadSnaps();
+  } catch (e) { toast(`Snapshot: ${e.message}`, true); }
+}
+
+function downloadSnap(s) {
+  const url = URL.createObjectURL(s.blob);
+  const a = h('a', { href: url, download: snapFileName(s) });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+const snapUrls = [];
+async function loadSnaps() {
+  let all = [];
+  try { all = await snapTx('readonly', (s) => s.getAll()); } catch (e) { toast(`Snapshots unavailable: ${e.message}`, true); }
+  all.sort((a, b) => b.time - a.time);
+  snapUrls.splice(0).forEach((u) => URL.revokeObjectURL(u));
+  $('snapEmpty').hidden = all.length > 0;
+  $('snapClear').hidden = all.length === 0;
+  $('snapList').replaceChildren(...all.map((s) => {
+    const u = URL.createObjectURL(s.thumb); snapUrls.push(u);
+    return h('li', {},
+      h('img', { src: u, alt: '' }),
+      h('div', { class: 't' }, s.label, h('small', {}, `${new Date(s.time).toLocaleString()} · ${s.w}x${s.h}`)),
+      h('div', { class: 'acts' },
+        h('button', { class: 'btn', onclick: () => downloadSnap(s) }, 'Download'),
+        h('button', { class: 'del', title: 'Delete', onclick: async () => { await snapTx('readwrite', (st) => st.delete(s.id)); loadSnaps(); } }, '\u00d7')));
+  }));
 }
 
 init();

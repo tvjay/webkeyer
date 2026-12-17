@@ -99,6 +99,24 @@ premultiplied BGRA goes out as is, flagged premultiplied; the library compresses
 Nothing goes out on SDI until **Output on** is applied; the outputs come back on by themselves after a restart,
 with nothing on air.
 
+## Audio
+
+Anything a channel's page plays is captured from Chromium (48 kHz stereo) and sent out with the picture on
+every output that is on: embedded in the SDI **fill** output (16-bit, the key output carries none), and as
+audio with the NDI and OMT sources. Each output takes the exact number of samples per video frame (800/801
+at 59.94 fps), so sound stays in step with the picture. Silence is sent when nothing plays.
+
+Sources of sound:
+- **Layer sounds**: in the control panel, choose a sound for "when it comes in" and "when it goes out",
+  a volume, and whether the "in" sound loops until the graphic stops. It applies when the graphic is loaded
+  or taken. Upload files with *Add sound* (.wav .mp3 .ogg .opus .flac .m4a .aac); they live in
+  `<state>/audio`. API: `GET/POST /api/audio?name=…`, `DELETE /api/audio/<name>`, and the `audio` field
+  `{in, out, volume, loop}` of the layer `load` request.
+- **The graphic's own sound**: an OGraf graphic that plays audio itself (an `<audio>` element or Web Audio)
+  is captured the same way.
+
+The browser-source page (`output.html`) plays the same layer sounds, so OBS and vMix hear them too.
+
 ## Install (Debian 13)
 
 ```

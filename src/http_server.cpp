@@ -136,7 +136,8 @@ std::string HttpServer::mimeType(const std::string& path) {
       {"gif", "image/gif"}, {"webp", "image/webp"}, {"avif", "image/avif"}, {"ico", "image/x-icon"},
       {"woff", "font/woff"}, {"woff2", "font/woff2"}, {"ttf", "font/ttf"}, {"otf", "font/otf"},
       {"mp4", "video/mp4"}, {"webm", "video/webm"}, {"mov", "video/quicktime"}, {"mp3", "audio/mpeg"},
-      {"wav", "audio/wav"}, {"ogg", "audio/ogg"}, {"txt", "text/plain; charset=utf-8"}, {"wasm", "application/wasm"},
+      {"wav", "audio/wav"}, {"ogg", "audio/ogg"}, {"opus", "audio/ogg"}, {"flac", "audio/flac"}, {"m4a", "audio/mp4"},
+      {"aac", "audio/aac"}, {"txt", "text/plain; charset=utf-8"}, {"wasm", "application/wasm"},
       {"lottie", "application/json"}};
   size_t dot = path.rfind('.');
   if (dot == std::string::npos) return "application/octet-stream";

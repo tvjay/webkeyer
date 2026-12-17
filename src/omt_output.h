@@ -13,6 +13,8 @@
 #include <thread>
 #include <vector>
 
+#include "audio.h"
+
 struct OmtSettings {
   bool enabled = false;
   std::string name;  // OMT source name; empty = "WebKeyer <channel>"
@@ -27,6 +29,7 @@ class OmtOutput {
   using Tick = std::function<void()>;
 
   ~OmtOutput() { stop(); }
+  void setAudio(AudioBus* a) { audio_ = a; }   // sound sent with every video frame (set before start)
   bool start(const std::string& name, int width, int height, int rateN, int rateD, FrameSource src, Tick tick,
              std::string& err);
   void stop();
@@ -40,6 +43,8 @@ class OmtOutput {
   int w_ = 0, h_ = 0, rateN_ = 30000, rateD_ = 1001;
   FrameSource src_;
   Tick tick_;
+  AudioBus* audio_ = nullptr;
+  AudioBus::Reader reader_;
   long long* sender_ = nullptr;  // omt_send_t*
   std::thread th_;
   std::atomic<bool> running_{false}, stopReq_{false};

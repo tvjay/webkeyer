@@ -73,6 +73,7 @@ struct SdiOutput::Lane : public IDeckLinkVideoOutputCallback {
   std::vector<Slot> pool;
   bool yuv = false;  // frames are 8-bit YUV 4:2:2 (the card doesn't take BGRA in this mode)
   bool enabled = false, started = false;
+  bool audio = false;  // embedded audio is on this output
 
   HRESULT QueryInterface(REFIID, LPVOID* ppv) override {
     *ppv = nullptr;
@@ -100,6 +101,7 @@ struct SdiOutput::Lane : public IDeckLinkVideoOutputCallback {
     if (out) {
       if (started) out->StopScheduledPlayback(0, nullptr, 0);
       out->SetScheduledFrameCompletionCallback(nullptr);
+      if (audio) out->DisableAudioOutput();
       if (enabled) out->DisableVideoOutput();
     }
     if (keyer) {
@@ -112,7 +114,7 @@ struct SdiOutput::Lane : public IDeckLinkVideoOutputCallback {
     if (out) out->Release();
     if (dl) dl->Release();
     out = nullptr, keyer = nullptr, dl = nullptr;
-    enabled = started = false;
+    enabled = started = audio = false;
   }
 };
 
@@ -300,6 +302,13 @@ bool SdiOutput::startOnce(std::string& err) {
     if (hr != S_OK)
       return err = w.first + " is in use by another application (or the output cannot be enabled)", false;
     lane->enabled = true;
+    // Embedded audio goes out on the fill (or keyer) output, scheduled in step with the video.
+    if (audio_ && w.second != "key") {
+      HRESULT ah = lane->out->EnableAudioOutput(bmdAudioSampleRate48kHz, bmdAudioSampleType16bitInteger, 2,
+                                                bmdAudioOutputStreamTimestamped);
+      if (ah == S_OK) lane->audio = true;
+      else fprintf(stderr, "output: audio could not be enabled on %s (0x%08x); video only\n", w.first.c_str(), (unsigned)ah);
+    }
     if (lane->keyer) {
       if (lane->keyer->Enable(true) != S_OK)
         return err = "cannot turn on external keying on " + w.first + " (needs the full-duplex profile)", false;
@@ -319,6 +328,8 @@ bool SdiOutput::startOnce(std::string& err) {
   // Preroll: a few frames on every lane at the same stream times, then start the lanes back to back
   // so they all begin on the same frame boundary of the card's clock.
   nextFrame_ = 0;
+  audioSent_ = 0;
+  if (audio_) audio_->start(reader_);
   for (int i = 0; i < 4; ++i) scheduleNext();
   for (auto& lane : lanes_) {
     if (lane->out->StartScheduledPlayback(0, mode_->timeScale, 1.0) != S_OK)
@@ -411,6 +422,20 @@ void SdiOutput::scheduleNext() {
                                       mode_->timeScale) == S_OK) {
       slots[i]->busy = true;
     }
+  }
+  // Audio of this frame: its share of 48 kHz samples (800/801 at 59.94); stream time = sample count.
+  if (audio_ && lanes_[0]->audio) {
+    int64_t upTo = audioSamplesUpTo(nextFrame_ + 1, mode_->timeScale, mode_->frameDuration);
+    int n = (int)(upTo - audioSent_);
+    if (n > 0) {
+      pcm_.assign((size_t)n * 2, 0.f);
+      pcm16_.resize((size_t)n * 2);
+      audio_->pull(reader_, pcm_.data(), pcm_.data() + n, n);
+      audioToS16(pcm_.data(), pcm_.data() + n, n, pcm16_.data());
+      uint32_t written = 0;
+      lanes_[0]->out->ScheduleAudioSamples(pcm16_.data(), (uint32_t)n, (BMDTimeValue)audioSent_, kAudioRate, &written);
+    }
+    audioSent_ = upTo;
   }
   ++nextFrame_;
   workUs_ = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
@@ -509,6 +534,11 @@ json SdiOutput::status() const {
   }
   // Reference input (genlock) on the fill device.
   std::lock_guard<std::mutex> l(mu_);
+  j["audio"] = !lanes_.empty() && lanes_[0]->audio;
+  if (j["audio"].get<bool>()) {
+    uint32_t queued = 0;   // samples the card holds ready to play (should stay at a few frames' worth)
+    if (lanes_[0]->out->GetBufferedAudioSampleFrameCount(&queued) == S_OK) j["audioQueued"] = queued;
+  }
   if (!lanes_.empty()) j["pixelFormat"] = lanes_[0]->yuv ? "8-bit YUV 4:2:2" : "8-bit BGRA";
   if (!lanes_.empty() && lanes_[0]->dl) {
     IDeckLinkStatus* st = nullptr;

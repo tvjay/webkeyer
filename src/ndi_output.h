@@ -13,6 +13,8 @@
 #include <thread>
 #include <vector>
 
+#include "audio.h"
+
 struct NdiSettings {
   bool enabled = false;
   std::string name;  // NDI source name; empty = "WebKeyer <channel>"
@@ -27,6 +29,7 @@ class NdiOutput {
   using Tick = std::function<void()>;
 
   ~NdiOutput() { stop(); }
+  void setAudio(AudioBus* a) { audio_ = a; }   // sound sent with every video frame (set before start)
   static bool compiledIn();  // built with the NDI headers
   bool start(const std::string& name, int width, int height, int rateN, int rateD, FrameSource src, Tick tick,
              std::string& err);
@@ -41,6 +44,8 @@ class NdiOutput {
   int w_ = 0, h_ = 0, rateN_ = 30000, rateD_ = 1001;
   FrameSource src_;
   Tick tick_;
+  AudioBus* audio_ = nullptr;
+  AudioBus::Reader reader_;
   void* sender_ = nullptr;  // NDIlib_send_instance_t
   std::thread th_;
   std::atomic<bool> running_{false}, stopReq_{false};

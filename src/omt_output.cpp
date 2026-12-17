@@ -102,6 +102,7 @@ bool OmtOutput::start(const std::string& name, int width, int height, int rateN,
     if (gLib.getaddress(s, a, sizeof a) > 0) address_ = a;
   }
   frames_ = 0, connections_ = 0;
+  if (audio_) audio_->start(reader_);
   {
     std::lock_guard<std::mutex> l(mu_);
     error_.clear();
@@ -134,9 +135,30 @@ void OmtOutput::run() {
   f.ColorSpace = OMTColorSpace_BT709;
   f.Data = buf.data();
   f.DataLength = (int)buf.size();
+  // Audio: planar 32-bit float ("FPA1"), the samples of this video frame (800/801 at 59.94, exact over time).
+  std::vector<float> pcm;
+  OMTMediaFrame af;
+  memset(&af, 0, sizeof af);
+  af.Type = OMTFrameType_Audio;
+  af.Timestamp = -1;
+  af.Codec = (OMTCodec)OMTCodec_FPA1;
+  af.SampleRate = kAudioRate;
+  af.Channels = 2;
+  int64_t frameNo = 0, sent = 0;
   while (!stopReq_) {
     if (tick_) tick_();
     src_(buf);   // premultiplied BGRA as rendered: sent as is, flagged premultiplied
+    if (audio_) {
+      int64_t upTo = audioSamplesUpTo(++frameNo, rateN_, rateD_);
+      int n = (int)(upTo - sent);
+      sent = upTo;
+      pcm.assign((size_t)n * 2, 0.f);
+      audio_->pull(reader_, pcm.data(), pcm.data() + n, n);
+      af.SamplesPerChannel = n;
+      af.Data = pcm.data();
+      af.DataLength = n * 2 * (int)sizeof(float);
+      gLib.send(sender_, &af);
+    }
     gLib.send(sender_, &f);   // paced: returns after about one frame period
     if ((++frames_ & 15) == 0 && gLib.connections) connections_ = gLib.connections(sender_);
   }

@@ -32,12 +32,19 @@
     <pre id="log"></pre>
   </section>
 
+  <section class="panel snaps">
+    <div class="panel-head"><h2>Snapshots</h2><button id="snapClear" class="btn small danger">Delete all</button></div>
+    <ul id="snapList" class="glist snaplist"></ul>
+    <p id="snapEmpty" class="muted">No snapshots yet. Press Snapshot above the preview.</p>
+  </section>
+
   </div>
 
   <section class="panel program">
     <div class="panel-head">
       <h2>Program <span id="chLabel" class="muted"></span></h2>
       <div class="head-tools">
+        <button id="snapBtn" class="btn" title="Save a full-resolution PNG (with transparency) of the current output">Snapshot</button>
         <button id="copyUrlBtn" class="btn" title="Copy the browser-source URL of this keyer for OBS, vMix and similar">Copy URL</button>
         <div class="seg" role="group" aria-label="Preview">
           <button data-view="comp" class="on">Key + fill</button>
@@ -49,10 +56,12 @@
     <div class="preview-wrap"><canvas id="preview" width="640" height="360"></canvas><div id="noFrame" class="noframe">No picture yet</div></div>
     <div class="panel-head">
       <h2>On air</h2>
-      <button id="clearAll" class="btn small danger">Clear all</button>
+      <div class="head-tools">
+        <button id="clearAll" class="btn small danger">Clear all</button>
+      </div>
     </div>
     <table class="layers">
-      <thead><tr><th>Layer</th><th>Graphic</th><th>State</th><th></th></tr></thead>
+      <thead><tr><th>Order</th><th>Layer</th><th>Graphic</th><th>State</th><th></th></tr></thead>
       <tbody id="layers"></tbody>
     </table>
   </section>
@@ -62,10 +71,21 @@
     <p id="gDesc" class="muted"></p>
     <div id="ctlBody" hidden>
       <div class="row">
-        <label>Layer <input id="layerNo" type="number" min="1" max="99" value="1"></label>
         <label class="check"><input id="skipAnim" type="checkbox"> Skip animation</label>
       </div>
       <form id="form" class="form" autocomplete="off"></form>
+      <fieldset id="soundBox" class="sound">
+        <legend>Sound</legend>
+        <label><span class="lbl">When it comes in</span> <select id="aIn"></select></label>
+        <label><span class="lbl">When it goes out</span> <select id="aOut"></select></label>
+        <label><span class="lbl">Volume</span> <input id="aVol" type="range" min="0" max="100" value="100"> <output id="aVolOut">100%</output></label>
+        <label class="check"><input id="aLoop" type="checkbox"> Loop the "in" sound until the graphic stops</label>
+        <div class="row">
+          <label class="btn small">Add sound<input id="aUpload" type="file" accept="audio/*,.wav,.mp3,.ogg,.opus,.flac,.m4a,.aac" multiple hidden></label>
+          <button id="aDelete" type="button" class="btn small danger" title="Remove the selected sound from the library">Remove selected</button>
+        </div>
+        <p class="hint">Sent out with the picture on SDI (embedded in the fill), NDI and OMT. Applies when the graphic is loaded or taken.</p>
+      </fieldset>
       <div class="actions">
         <button id="take" class="btn take">Take</button>
         <button id="cue" class="btn">Load</button>

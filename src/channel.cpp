@@ -56,6 +56,26 @@ bool ChannelClient::GetScreenInfo(CefRefPtr<CefBrowser>, CefScreenInfo& info) {
   return true;
 }
 
+bool ChannelClient::GetAudioParameters(CefRefPtr<CefBrowser>, CefAudioParameters& p) {
+  p.channel_layout = CEF_CHANNEL_LAYOUT_STEREO;
+  p.sample_rate = kAudioRate;
+  p.frames_per_buffer = kAudioRate / 100;   // 10 ms packets
+  return true;
+}
+
+void ChannelClient::OnAudioStreamStarted(CefRefPtr<CefBrowser>, const CefAudioParameters& p, int channels) {
+  ch_->setAudioChannels(channels);
+  fprintf(stderr, "channel: audio stream started (%d Hz, %d channels)\n", p.sample_rate, channels);
+}
+
+void ChannelClient::OnAudioStreamPacket(CefRefPtr<CefBrowser>, const float** data, int frames, int64_t) {
+  ch_->onAudio(data, ch_->audioChannels(), frames);
+}
+
+void ChannelClient::OnAudioStreamError(CefRefPtr<CefBrowser>, const CefString& message) {
+  ch_->audioError(message.ToString());
+}
+
 void ChannelClient::OnPaint(CefRefPtr<CefBrowser>, PaintElementType type, const RectList&, const void* buffer, int width,
                             int height) {
   if (type == PET_VIEW) ch_->onPaint(buffer, width, height);
@@ -97,7 +117,7 @@ void ChannelClient::OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, Ter
 
 json LayerState::toJson(int layer) const {
   return {{"layer", layer}, {"graphicId", graphicId}, {"name", name}, {"data", data},
-          {"state", state},  {"step", step},           {"stepCount", stepCount}};
+          {"state", state},  {"step", step},           {"stepCount", stepCount}, {"audio", audio}};
 }
 
 json ChannelSettings::toJson() const {
@@ -163,7 +183,13 @@ void Channel::closeBrowser() {
 
 void Channel::onBrowser(CefRefPtr<CefBrowser> b) {
   browser_ = b;
-  b->GetHost()->SetAudioMuted(true);
+  // Not muted: the audio handler hears what the page plays (the server has no sound card output of its
+  // own; --mute-audio keeps Chromium from opening one).
+}
+
+void Channel::audioError(const std::string& m) {
+  fprintf(stderr, "channel %d: audio: %s\n", id_, m.c_str());
+  log("error: audio: " + m);
 }
 
 void Channel::onBrowserClosed() {
@@ -368,6 +394,9 @@ bool Channel::apply(const ChannelSettings& s, std::string& err) {
     else std::fill(dst.begin(), dst.end(), 0);
   };
   bool ok = true;
+  output_.setAudio(&audio_);
+  ndi_.setAudio(&audio_);
+  omt_.setAudio(&audio_);
   if (s.ndi.enabled) {
     std::string name = s.ndi.name.empty() ? "WebKeyer " + (s.label.empty() ? std::to_string(id_) : s.label) : s.ndi.name;
     // The NDI sender is paced by its own clock; when SDI is also on, the SDI clock drives the renderer.
@@ -427,6 +456,7 @@ json Channel::status() const {
     j["fps"] = fps_;
   }
   j["layers"] = layers;
+  j["audio"] = {{"active", audio_.active()}, {"peak", audio_.peak()}, {"packets", audio_.packets()}, {"channels", audioChannels_.load()}};
   j["rendererReady"] = pageReady_.load();
   j["paints"] = paints_.load();
   j["output"] = output_.status();

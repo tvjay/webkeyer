@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "audio.h"
 #include "include/cef_client.h"
 #include "ndi_output.h"
 #include "omt_output.h"
@@ -25,6 +26,7 @@
 class Channel;
 
 class ChannelClient : public CefClient,
+                      public CefAudioHandler,
                       public CefRenderHandler,
                       public CefDisplayHandler,
                       public CefLifeSpanHandler,
@@ -32,6 +34,7 @@ class ChannelClient : public CefClient,
                       public CefRequestHandler {
  public:
   explicit ChannelClient(Channel* ch) : ch_(ch) {}
+  CefRefPtr<CefAudioHandler> GetAudioHandler() override { return this; }
   CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
   CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
@@ -40,6 +43,12 @@ class ChannelClient : public CefClient,
 
   void GetViewRect(CefRefPtr<CefBrowser> browser, CefRect& rect) override;
   bool GetScreenInfo(CefRefPtr<CefBrowser> browser, CefScreenInfo& info) override;
+  // Sound the page plays, as 48 kHz stereo float (CefAudioHandler).
+  bool GetAudioParameters(CefRefPtr<CefBrowser> browser, CefAudioParameters& params) override;
+  void OnAudioStreamStarted(CefRefPtr<CefBrowser> browser, const CefAudioParameters& params, int channels) override;
+  void OnAudioStreamPacket(CefRefPtr<CefBrowser> browser, const float** data, int frames, int64_t pts) override;
+  void OnAudioStreamStopped(CefRefPtr<CefBrowser> browser) override {}
+  void OnAudioStreamError(CefRefPtr<CefBrowser> browser, const CefString& message) override;
   void OnPaint(CefRefPtr<CefBrowser> browser, PaintElementType type, const RectList& dirty, const void* buffer, int width,
                int height) override;
   bool OnConsoleMessage(CefRefPtr<CefBrowser> browser, cef_log_severity_t level, const CefString& message,
@@ -68,6 +77,7 @@ struct LayerState {
   std::string state;  // "loaded" | "playing" | "stopped"
   int step = 0;
   int stepCount = 1;
+  nlohmann::ordered_json audio = nlohmann::ordered_json::object();   // sounds on this layer: {in, out, volume, loop}
   nlohmann::ordered_json toJson(int layer) const;
 };
 
@@ -120,6 +130,10 @@ class Channel {
   void onPaint(const void* buffer, int w, int h);
   void onConsole(const std::string& msg, int level, const std::string& source, int line);
   void onPageEvent(const nlohmann::ordered_json& ev);
+  void onAudio(const float** data, int channels, int frames) { audio_.push(data, channels, frames); }
+  void audioError(const std::string& m);
+  void setAudioChannels(int n) { audioChannels_ = n; }
+  int audioChannels() const { return audioChannels_; }
   void onCrash(const std::string& why);
   void viewSize(int& wDip, int& hDip, float& scale) const;
 
@@ -164,6 +178,8 @@ class Channel {
   std::map<int, LayerState> layers_;
   std::deque<std::string> logs_;
 
+  AudioBus audio_;   // what the page plays; read by the three outputs
+  std::atomic<int> audioChannels_{2};
   SdiOutput output_;
   NdiOutput ndi_;
   OmtOutput omt_;
