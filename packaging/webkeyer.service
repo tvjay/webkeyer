@@ -1,0 +1,65 @@
+[Unit]
+Description=WebKeyer: OGraf HTML graphics to DeckLink SDI key + fill
+Wants=network-online.target
+After=network-online.target DesktopVideoHelper.service nvidia-persistenced.service
+
+[Service]
+Type=simple
+User=webkeyer
+Group=webkeyer
+SupplementaryGroups=video
+WorkingDirectory=/opt/webkeyer
+Environment=HOME=/var/lib/webkeyer
+ExecStart=/opt/webkeyer/webkeyer --config /etc/webkeyer/config.json
+# WebKeyer is the main process; Chromium's helper processes are its children.
+# systemd's stop signal reaches WebKeyer, which stops the SDI outputs and
+# closes the pages before exiting.
+KillMode=mixed
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=2
+UMask=0027
+# Hardening. Not MemoryDenyWriteExecute: the graphics' JavaScript engine (V8)
+# compiles code at run time.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/webkeyer
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+# Devices: the DeckLink cards and the GPU (WebGL through Vulkan).
+DevicePolicy=closed
+DeviceAllow=char-nvidia rw
+DeviceAllow=char-nvidia-uvm rw
+DeviceAllow=char-nvidia-caps rw
+DeviceAllow=char-drm rw
+DeviceAllow=/dev/blackmagic/io0 rw
+DeviceAllow=/dev/blackmagic/io1 rw
+DeviceAllow=/dev/blackmagic/io2 rw
+DeviceAllow=/dev/blackmagic/io3 rw
+DeviceAllow=/dev/blackmagic/io4 rw
+DeviceAllow=/dev/blackmagic/io5 rw
+DeviceAllow=/dev/blackmagic/io6 rw
+DeviceAllow=/dev/blackmagic/io7 rw
+DeviceAllow=/dev/blackmagic/io8 rw
+DeviceAllow=/dev/blackmagic/io9 rw
+DeviceAllow=/dev/blackmagic/io10 rw
+DeviceAllow=/dev/blackmagic/io11 rw
+DeviceAllow=/dev/blackmagic/io12 rw
+DeviceAllow=/dev/blackmagic/io13 rw
+DeviceAllow=/dev/blackmagic/io14 rw
+DeviceAllow=/dev/blackmagic/io15 rw
+
+[Install]
+WantedBy=multi-user.target

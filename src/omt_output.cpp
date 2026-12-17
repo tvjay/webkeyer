@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 tvjay
+#include "omt_output.h"
+
+#include <dlfcn.h>
+#include <unistd.h>
+
+#include <cstdlib>
+#include <cstring>
+
+#include "libomt.h"
+
+using json = nlohmann::ordered_json;
+
+json OmtSettings::toJson() const { return {{"enabled", enabled}, {"name", name}}; }
+
+OmtSettings OmtSettings::fromJson(const json& j) {
+  OmtSettings s;
+  if (!j.is_object()) return s;
+  s.enabled = j.value("enabled", false);
+  s.name = j.value("name", "");
+  return s;
+}
+
+namespace {
+
+struct Lib {
+  omt_send_t* (*create)(const char*, OMTQuality) = nullptr;
+  void (*destroy)(omt_send_t*) = nullptr;
+  int (*send)(omt_send_t*, OMTMediaFrame*) = nullptr;
+  int (*connections)(omt_send_t*) = nullptr;
+  int (*getaddress)(omt_send_t*, char*, int) = nullptr;
+};
+
+std::mutex gMu;
+Lib gLib;
+bool gLoaded = false;
+std::string gLibError;
+
+// Loads libomt once (the result, or the reason it failed, is kept). It finds libvmx next to itself.
+bool loadLib(std::string& err) {
+  std::lock_guard<std::mutex> l(gMu);
+  if (gLoaded) return true;
+  if (!gLibError.empty()) return err = gLibError, false;
+  std::vector<std::string> tries;
+  if (const char* dir = getenv("OMT_RUNTIME_DIR")) tries.push_back(std::string(dir) + "/libomt.so");
+  char exe[4096];
+  ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+  if (n > 0) {
+    exe[n] = 0;
+    std::string d = exe;
+    tries.push_back(d.substr(0, d.rfind('/')) + "/libomt.so");
+  }
+  tries.push_back("libomt.so");
+  tries.push_back("/usr/local/lib/libomt.so");
+  tries.push_back("/usr/lib/libomt.so");
+  // libomt is a .NET Native AOT library, which wants ICU for culture data unless told not to; it only
+  // handles ASCII/UTF-8 names here, so skip ICU (a user's own setting wins).
+  setenv("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1", 0);
+  void* h = nullptr;
+  for (auto& t : tries)
+    if ((h = dlopen(t.c_str(), RTLD_LOCAL | RTLD_LAZY))) break;
+  if (!h) {
+    gLibError = "libomt.so was not found (see the README: Open Media Transport); set OMT_RUNTIME_DIR or put it next to the program";
+    return err = gLibError, false;
+  }
+  *(void**)&gLib.create = dlsym(h, "omt_send_create");
+  *(void**)&gLib.destroy = dlsym(h, "omt_send_destroy");
+  *(void**)&gLib.send = dlsym(h, "omt_send");
+  *(void**)&gLib.connections = dlsym(h, "omt_send_connections");
+  *(void**)&gLib.getaddress = dlsym(h, "omt_send_getaddress");
+  if (!gLib.create || !gLib.destroy || !gLib.send) {
+    gLibError = "libomt.so lacks the send functions (wrong or old library)";
+    return err = gLibError, false;
+  }
+  return gLoaded = true;
+}
+
+}  // namespace
+
+bool OmtOutput::start(const std::string& name, int width, int height, int rateN, int rateD, FrameSource src, Tick tick,
+                      std::string& err) {
+  stop();
+  if (!loadLib(err)) {
+    std::lock_guard<std::mutex> l(mu_);
+    error_ = err;
+    return false;
+  }
+  omt_send_t* s = gLib.create(name.c_str(), OMTQuality_Default);
+  if (!s) {
+    err = "OMT sender '" + name + "' could not be created";
+    std::lock_guard<std::mutex> l(mu_);
+    error_ = err;
+    return false;
+  }
+  sender_ = s;
+  name_ = name, w_ = width, h_ = height, rateN_ = rateN, rateD_ = rateD;
+  src_ = std::move(src), tick_ = std::move(tick);
+  address_.clear();
+  if (gLib.getaddress) {
+    char a[OMT_MAX_STRING_LENGTH] = {0};
+    if (gLib.getaddress(s, a, sizeof a) > 0) address_ = a;
+  }
+  frames_ = 0, connections_ = 0;
+  {
+    std::lock_guard<std::mutex> l(mu_);
+    error_.clear();
+  }
+  stopReq_ = false;
+  running_ = true;
+  th_ = std::thread([this] { run(); });
+  return true;
+}
+
+void OmtOutput::stop() {
+  stopReq_ = true;
+  if (th_.joinable()) th_.join();
+  if (sender_) gLib.destroy(sender_);
+  sender_ = nullptr;
+  running_ = false;
+}
+
+void OmtOutput::run() {
+  std::vector<uint8_t> buf((size_t)w_ * h_ * 4);
+  OMTMediaFrame f;
+  memset(&f, 0, sizeof f);
+  f.Type = OMTFrameType_Video;
+  f.Timestamp = -1;  // the sender stamps and paces frames to the frame rate
+  f.Codec = OMTCodec_BGRA;
+  f.Width = w_, f.Height = h_, f.Stride = w_ * 4;
+  f.Flags = (OMTVideoFlags)(OMTVideoFlags_Alpha | OMTVideoFlags_PreMultiplied);
+  f.FrameRateN = rateN_, f.FrameRateD = rateD_;
+  f.AspectRatio = (float)w_ / (float)h_;
+  f.ColorSpace = OMTColorSpace_BT709;
+  f.Data = buf.data();
+  f.DataLength = (int)buf.size();
+  while (!stopReq_) {
+    if (tick_) tick_();
+    src_(buf);   // premultiplied BGRA as rendered: sent as is, flagged premultiplied
+    gLib.send(sender_, &f);   // paced: returns after about one frame period
+    if ((++frames_ & 15) == 0 && gLib.connections) connections_ = gLib.connections(sender_);
+  }
+}
+
+json OmtOutput::status() const {
+  json j = {{"running", running_.load()}};
+  if (running_) {
+    j["name"] = name_;
+    if (!address_.empty()) j["address"] = address_;
+    j["frames"] = frames_.load();
+    j["connections"] = connections_.load();
+  }
+  std::lock_guard<std::mutex> l(mu_);
+  if (!error_.empty()) j["error"] = error_;
+  return j;
+}

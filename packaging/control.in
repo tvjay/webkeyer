@@ -1,0 +1,16 @@
+Package: webkeyer
+Version: @VERSION@
+Architecture: @ARCH@
+Section: video
+Priority: optional
+Maintainer: WebKeyer maintainers
+Installed-Size: @SIZE@
+Depends: @DEPENDS@
+Recommends: desktopvideo, nvidia-vulkan-icd
+Description: OGraf HTML graphics to DeckLink SDI key + fill
+ WebKeyer renders HTML5 broadcast graphics in the EBU OGraf format in an
+ off-screen Chromium (CEF) and plays them out through Blackmagic DeckLink
+ cards as SDI fill and key for a vision mixer's downstream or upstream keyer:
+ either on two outputs of the card, or through the card's own external keyer.
+ Graphics are uploaded as OGraf .zip packages and controlled from a web page
+ on port 8400 (load, play, next step, update, stop, clear, per layer).

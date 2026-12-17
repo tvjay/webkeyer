@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WebKeyer output</title>
+<!-- Browser-source page for OBS, vMix and similar: mirrors this channel's graphics on a transparent
+     background. Use  http://<server>:8400/output.html?channel=1  at 1920x1080. -->
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; width: 100%; height: 100%; }
+  #stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+</style>
+<link rel="stylesheet" href="stage.css">
+</head>
+<body>
+<div id="stage"></div>
+<script type="module">
+  await import('./render/render.js');
+  const stage = document.getElementById('stage');
+  const q = new URLSearchParams(location.search);
+  const channel = parseInt(q.get('channel') || '1', 10) || 1;
+  // Fit the 1920x1080 stage to whatever size the browser source has.
+  const fit = () => { stage.style.transform = `scale(${innerWidth / 1920}, ${innerHeight / 1080})`; };
+  addEventListener('resize', fit); fit();
+
+  let since = 0, epoch = '', first = true, nextId = 0;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let failures = 0;
+  while (true) {
+    try {
+      const r = await fetch(`api/channels/${channel}/mirror?since=${since}&epoch=${encodeURIComponent(epoch)}`, { cache: 'no-store' });
+      if (!r.ok) throw new Error(r.status);
+      const j = await r.json();
+      if (j.reset && !first) { location.reload(); await sleep(60000); }
+      const replay = first;   // late join: show the current picture without playing the animations
+      epoch = j.epoch;
+      for (const c of j.cmds) {
+        const cmd = { ...c, id: 'm' + (++nextId) };
+        if (cmd.url) { const u = new URL(cmd.url, location.href); cmd.url = u.pathname + u.search; }
+        if (replay && cmd.op !== 'load') cmd.skipAnimation = true;
+        window.wkHost.cmd(cmd);
+        since = Math.max(since, c.seq);
+      }
+      since = Math.max(since, j.seq);
+      first = false;
+      failures = 0;
+    } catch (e) { failures++; /* server not reachable: keep what is on screen and retry */ }
+    await sleep(failures ? Math.min(5000, 250 * failures) : 100);
+  }
+</script>
+</body>
+</html>

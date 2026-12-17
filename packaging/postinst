@@ -1,0 +1,25 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+  if ! getent passwd webkeyer >/dev/null; then
+    adduser --system --group --home /var/lib/webkeyer --no-create-home webkeyer
+  fi
+  # DeckLink devices (and the GPU nodes on systems that restrict them to "video").
+  adduser webkeyer video >/dev/null 2>&1 || true
+  mkdir -p /var/lib/webkeyer
+  chown webkeyer:webkeyer /var/lib/webkeyer
+  chmod 0750 /var/lib/webkeyer
+  # The config can hold the basic-auth password.
+  if [ -f /etc/webkeyer/config.json ]; then
+    chown root:webkeyer /etc/webkeyer/config.json
+    chmod 0640 /etc/webkeyer/config.json
+  fi
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable webkeyer.service >/dev/null
+    systemctl restart webkeyer.service || true
+  fi
+fi
+
+exit 0

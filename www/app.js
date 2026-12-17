@@ -1,0 +1,585 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 tvjay
+// WebKeyer control page.
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const state = {
+  status: null, graphics: [], devices: null, channel: 1, selected: null, view: 'comp', previewBusy: false,
+};
+
+// ---------- helpers ----------
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k in el && k !== 'list') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) el.append(c instanceof Node ? c : String(c));
+  return el;
+}
+
+// Replace an element's children only when what they would show has changed (a rebuild every second
+// wastes work and can swallow a click that lands mid-rebuild).
+function setChildren(el, sig, build) {
+  if (el._sig === sig) return false;
+  el._sig = sig;
+  el.replaceChildren(...build());
+  return true;
+}
+
+let toastTimer;
+function toast(msg, bad = false) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'toast show' + (bad ? ' bad' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.className = 'toast'; }, bad ? 6000 : 2500);
+}
+
+async function api(method, url, body, raw) {
+  const opt = { method, headers: {} };
+  if (body !== undefined) {
+    if (raw) opt.body = body;
+    else { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
+  }
+  const r = await fetch(url, opt);
+  const text = await r.text();
+  let j = null;
+  try { j = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
+  if (!r.ok || (j && j.ok === false)) throw new Error((j && j.error) || `${r.status} ${r.statusText}`);
+  return j;
+}
+
+// Browser-source URL of the current keyer (OBS, vMix, ...): transparent page, 1920x1080.
+async function copyOutputUrl() {
+  const url = new URL(`output.html?channel=${state.channel}`, location.href).href;
+  let ok = false;
+  try { await navigator.clipboard.writeText(url); ok = true; } catch { /* plain http: no clipboard API */ }
+  if (!ok) {
+    const t = h('textarea', { style: 'position:fixed;opacity:0' });
+    t.value = url;
+    document.body.appendChild(t);
+    t.select();
+    try { ok = document.execCommand('copy'); } catch { /* ignore */ }
+    t.remove();
+  }
+  if (ok) toast(`Copied: ${url}`);
+  else window.prompt('Copy this URL (Ctrl+C):', url);
+}
+
+const chan = () => (state.status?.channels || []).find((c) => c.id === state.channel);
+
+// ---------- status ----------
+async function refresh() {
+  if (document.hidden) return;   // catch up on visibilitychange
+  try {
+    state.status = await api('GET', 'api/status');
+  } catch (e) {
+    $('outStatus').replaceChildren(h('span', { class: 'pill bad' }, 'Server not answering'));
+    return;
+  }
+  const s = state.status;
+  $('server').textContent = s.version;
+  if (!s.channels.find((c) => c.id === state.channel)) state.channel = s.channels[0]?.id ?? 1;
+  renderTabs();
+  renderOutStatus();
+  renderLayers();
+}
+
+function renderTabs() {
+  const info = state.status.channels.map((c) => {
+    const onAir = c.layers.some((l) => l.state === 'playing');
+    const dot = c.output.running ? (onAir ? 'air' : 'run') : (c.settings.outputEnabled ? 'err' : '');
+    return { id: c.id, label: c.label, dot, on: c.id === state.channel };
+  });
+  setChildren($('tabs'), JSON.stringify(info), () => info.map((t) => h('button', { class: t.on ? 'on' : '', onclick: () => { state.channel = t.id; refresh(); } },
+    h('span', { class: `dot ${t.dot}` }), t.label)));
+}
+
+function renderOutStatus() {
+  const c = chan();
+  if (!c) return;
+  const o = c.output, st = c.settings.output, pills = [];
+  const modeLabel = (state.devices?.modes || []).find((m) => m.name === st.mode)?.label || st.mode;
+  if (o.running) {
+    const km = { dual: 'two outputs', keyer: 'card keyer', fill: 'fill only' }[st.keyMode];
+    const f = outName(st.fillDevice);
+    const route = st.keyMode === 'dual' ? `${outName(st.keyDevice)} (Key) and ${f} (Fill)` : st.keyMode === 'keyer' ? `${f} (Key + Fill, card keyer)` : `${f} (Fill only)`;
+    pills.push(h('span', { class: 'pill ok', title: km }, `Output on ${route} @ ${modeLabel.replace(/ /g, '')}`));
+    if (st.keyMode === 'dual' && o.keyAligned !== undefined) {
+      pills.push(o.keyAligned
+        ? h('span', { class: 'pill ok', title: `key ${o.keyPhaseUs} µs from fill` }, 'Key aligned')
+        : h('span', { class: 'pill bad' }, `Key ${o.keyFrameOffset} frame(s) off`));
+    }
+    if (o.referenceLocked !== undefined) {
+      pills.push(h('span', { class: `pill ${o.referenceLocked ? 'ok' : 'warn'}`, title: 'Reference (genlock) input' },
+        o.referenceLocked ? 'Genlock locked' : 'Genlock: free run'));
+    }
+    if (o.late || o.dropped) pills.push(h('span', { class: 'pill warn' }, `late ${o.late} · dropped ${o.dropped}`));
+  } else if (c.settings.outputEnabled) {
+    pills.push(h('span', { class: 'pill bad', title: o.error }, `Output failed: ${o.error || 'not running'}`));
+  } else if (!c.ndi?.running && !c.settings.ndi?.enabled && !c.omt?.running && !c.settings.omt?.enabled) {
+    pills.push(h('span', { class: 'pill' }, 'Output off · preview only'));
+  }
+  if (c.ndi?.running) {
+    const n = c.ndi.connections || 0;
+    pills.push(h('span', { class: 'pill ok', title: 'NDI source with alpha' }, `NDI "${c.ndi.name}" · ${n} receiver${n === 1 ? '' : 's'}`));
+  } else if (c.settings.ndi?.enabled) {
+    pills.push(h('span', { class: 'pill bad', title: c.ndi?.error }, `NDI failed: ${c.ndi?.error || 'not running'}`));
+  }
+  if (c.omt?.running) {
+    const n = c.omt.connections || 0;
+    pills.push(h('span', { class: 'pill ok', title: 'OMT source with alpha' }, `OMT "${c.omt.name}" · ${n} connection${n === 1 ? '' : 's'}`));
+  } else if (c.settings.omt?.enabled) {
+    pills.push(h('span', { class: 'pill bad', title: c.omt?.error }, `OMT failed: ${c.omt?.error || 'not running'}`));
+  }
+  if (!c.rendererReady) pills.push(h('span', { class: 'pill warn' }, 'Renderer starting'));
+  setChildren($('outStatus'), pills.map((p) => p.outerHTML).join(''), () => pills);
+  $('chLabel').textContent = `· ${c.label}`;
+  $('log').textContent = c.log.length ? c.log.join('\n') : 'No errors.';
+}
+
+function outName(id) {
+  const d = (state.devices?.devices || []).find((x) => x.id === id);
+  return d ? `SDI ${d.sdi}` : id || '?';
+}
+
+function renderLayers() {
+  const c = chan();
+  const body = $('layers');
+  if (!c || !c.layers.length) {
+    setChildren(body, 'empty', () => [h('tr', { class: 'empty' }, h('td', { colSpan: 4 }, 'Nothing loaded'))]);
+    return;
+  }
+  setChildren(body, JSON.stringify(c.layers), () => c.layers.map((l) => h('tr', {},
+    h('td', {}, String(l.layer)),
+    h('td', {}, l.name, l.stepCount > 1 ? h('span', { class: 'muted' }, ` · step ${l.step + 1}/${l.stepCount}`) : ''),
+    h('td', {}, h('span', { class: `badge ${l.state}` }, l.state === 'playing' ? 'on air' : l.state)),
+    h('td', {},
+      h('button', { class: 'btn small', title: l.stepCount > 1 ? 'Next step' : 'Play', onclick: () => layerOp(l.layer, 'play') }, l.stepCount > 1 && l.state === 'playing' ? 'Next' : 'Play'),
+      h('button', { class: 'btn small', onclick: () => layerOp(l.layer, 'stop') }, 'Stop'),
+      h('button', { class: 'btn small danger', onclick: () => layerOp(l.layer, 'clear') }, 'Clear'),
+      h('button', { class: 'btn small', title: 'Edit in the control panel', onclick: () => editLayer(l) }, 'Edit')),
+  )));
+}
+
+async function layerOp(layer, op, body = {}) {
+  try {
+    body.skipAnimation = $('skipAnim').checked;
+    await api('POST', `api/channels/${state.channel}/layers/${layer}/${op}`, body);
+  } catch (e) {
+    toast(`${op}: ${e.message}`, true);
+  }
+  refresh();
+}
+
+function editLayer(l) {
+  const g = state.graphics.find((x) => x.id === l.graphicId);
+  if (!g) return toast('That graphic is no longer in the library', true);
+  select(g, l.data);
+  $('layerNo').value = l.layer;
+}
+
+// ---------- graphics library ----------
+async function loadGraphics() {
+  try {
+    state.graphics = await api('GET', 'api/graphics');
+  } catch (e) {
+    toast(`Graphics: ${e.message}`, true);
+  }
+  renderGraphics();
+}
+
+function renderGraphics() {
+  const q = $('filter').value.trim().toLowerCase();
+  const list = state.graphics.filter((g) => !q || `${g.name} ${g.description} ${g.package}`.toLowerCase().includes(q));
+  if (!list.length) {
+    setChildren($('glist'), `none:${state.graphics.length}`, () => [h('li', { class: 'muted', style: 'display:block;cursor:default' },
+      state.graphics.length ? 'No match' : 'No graphics yet. Upload an OGraf package (.zip).')]);
+    return;
+  }
+  setChildren($('glist'), JSON.stringify([state.selected?.id, list.map((g) => [g.id, g.name, g.version, g.thumbnail])]), () => list.map((g) => h('li', { class: state.selected?.id === g.id ? 'sel' : '', onclick: () => select(g) },
+    g.thumbnail ? h('img', { src: g.thumbnail, alt: '', loading: 'lazy' }) : h('div', { class: 'noimg' }),
+    h('div', { class: 't' }, g.name, h('small', {}, [g.version && `v${g.version}`, g.package].filter(Boolean).join(' · '))),
+    h('button', { class: 'del', title: `Delete ${g.package}`, onclick: (e) => { e.stopPropagation(); delPackage(g); } }, '×'),
+  )));
+}
+
+async function delPackage(g) {
+  if (!confirm(`Delete "${g.name}" (package ${g.package}) from the library? Graphics already on air keep running.`)) return;
+  try {
+    await api('DELETE', `api/graphics/${encodeURIComponent(g.package)}`);
+    for (const x of state.graphics) if (x.package === g.package) localStorage.removeItem(`wk.data.${x.id}`);
+    if (state.selected?.package === g.package) select(null);
+    toast(`Deleted ${g.name}`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+  loadGraphics();
+}
+
+async function uploadFiles(files) {
+  for (const f of files) {
+    if (!/\.zip$/i.test(f.name)) { toast(`${f.name}: not a .zip`, true); continue; }
+    toast(`Uploading ${f.name}…`);
+    try {
+      const r = await api('POST', `api/graphics?name=${encodeURIComponent(f.name)}`, f, true);
+      toast(`Added ${r.added.map((g) => g.name).join(', ')}`);
+      await loadGraphics();
+      if (r.added[0]) select(state.graphics.find((g) => g.id === r.added[0].id));
+    } catch (e) {
+      toast(`${f.name}: ${e.message}`, true);
+    }
+  }
+}
+
+// ---------- control panel / schema form ----------
+const saved = (id) => { try { return JSON.parse(localStorage.getItem(`wk.data.${id}`)) || null; } catch { return null; } };
+const save = (id, data) => localStorage.setItem(`wk.data.${id}`, JSON.stringify(data));
+
+function select(g, data) {
+  state.selected = g;
+  renderGraphics();
+  $('ctlBody').hidden = !g;
+  $('gName').textContent = g ? g.name : 'Select a graphic';
+  $('gDesc').textContent = g ? g.description || '' : '';
+  if (!g) return;
+  if (!data) {
+    const c = chan();
+    const onLayer = c?.layers.find((l) => l.graphicId === g.id);
+    let free = g.layer || 1;
+    while (!onLayer && free < 99 && c?.layers.some((l) => l.layer === free)) free++;
+    $('layerNo').value = onLayer ? onLayer.layer : free;
+  }
+  buildForm(g.schema, data || saved(g.id) || {});
+  $('custom').replaceChildren(...(g.customActions || []).map((a) => h('button', {
+    class: 'btn small', title: a.description || '', onclick: () => customAction(a),
+  }, a.name || a.id)));
+}
+
+function buildForm(schema, values) {
+  const form = $('form');
+  form.replaceChildren();
+  const props = schema?.properties || {};
+  if (!Object.keys(props).length) form.append(h('p', { class: 'muted' }, 'This graphic has no fields.'));
+  for (const [k, p] of Object.entries(props)) form.append(field(k, p, values[k]));
+}
+
+function defaultOf(p) {
+  if (p.default !== undefined) return p.default;
+  if (p.type === 'object') return Object.fromEntries(Object.entries(p.properties || {}).map(([k, q]) => [k, defaultOf(q)]));
+  return undefined;
+}
+
+// Each field element carries .getValue() so the form can be read back without knowing its shape.
+function field(key, p, value) {
+  const title = p.title || key;
+  const v = value !== undefined ? value : defaultOf(p);
+  const hint = p.description ? h('div', { class: 'hint' }, p.description) : null;
+  const gdd = p.gddType || '';
+  let wrap;
+
+  if (p.type === 'object' && p.properties) {
+    const kids = Object.entries(p.properties).map(([k, q]) => field(k, q, v?.[k]));
+    wrap = h('fieldset', {}, h('legend', {}, title), hint, ...kids);
+    wrap.getValue = () => Object.fromEntries(kids.map((el) => [el.dataset.key, el.getValue()]).filter(([, x]) => x !== undefined));
+  } else if (p.type === 'boolean') {
+    const input = h('input', { type: 'checkbox', checked: !!v });
+    wrap = h('label', { class: 'check' }, input, title);
+    if (hint) wrap = h('div', {}, wrap, hint);
+    wrap.getValue = () => input.checked;
+  } else if (Array.isArray(p.enum)) {
+    const labels = p.gddOptions?.labels || {};
+    const sel = h('select', {}, ...p.enum.map((e) => h('option', { value: JSON.stringify(e), selected: e === v }, labels[e] ?? String(e))));
+    wrap = h('label', {}, h('span', { class: 'lbl' }, title), sel, hint);
+    wrap.getValue = () => JSON.parse(sel.value);
+  } else if (p.type === 'number' || p.type === 'integer') {
+    const input = h('input', { type: 'number', value: v ?? '', step: p.type === 'integer' ? 1 : 'any', min: p.minimum, max: p.maximum });
+    wrap = h('label', {}, h('span', { class: 'lbl' }, title), input, hint);
+    wrap.getValue = () => (input.value === '' ? undefined : Number(input.value));
+  } else if (p.type === 'string' && /^color-rrggbb/.test(gdd)) {
+    const text = h('input', { type: 'text', value: v ?? '' });
+    const pick = h('input', { type: 'color', value: /^#[0-9a-f]{6}/i.test(v || '') ? v.slice(0, 7) : '#000000' });
+    pick.addEventListener('input', () => { text.value = pick.value + (gdd === 'color-rrggbbaa' ? (text.value.slice(7, 9) || 'ff') : ''); });
+    wrap = h('label', {}, h('span', { class: 'lbl' }, title), h('div', { class: 'color' }, pick, text), hint);
+    wrap.getValue = () => text.value;
+  } else if (p.type === 'string') {
+    const multi = gdd === 'multi-line';
+    const input = multi ? h('textarea', { value: v ?? '', maxLength: p.maxLength })
+      : h('input', { type: 'text', value: v ?? '', maxLength: p.maxLength, placeholder: /file-path/.test(gdd) ? 'URL or path' : '' });
+    wrap = h('label', {}, h('span', { class: 'lbl' }, title), input, hint);
+    wrap.getValue = () => input.value;
+  } else {
+    // Arrays and anything else: edit as JSON.
+    const ta = h('textarea', { value: JSON.stringify(v ?? (p.type === 'array' ? [] : null), null, 2) });
+    wrap = h('label', {}, h('span', { class: 'lbl' }, `${title} (JSON)`), ta, hint);
+    wrap.getValue = () => {
+      try { ta.style.borderColor = ''; return JSON.parse(ta.value); } catch { ta.style.borderColor = 'var(--red)'; throw new Error(`${title}: not valid JSON`); }
+    };
+  }
+  wrap.dataset.key = key;
+  return wrap;
+}
+
+function formData() {
+  const data = {};
+  for (const el of $('form').children) if (el.getValue && el.dataset.key) {
+    const v = el.getValue();
+    if (v !== undefined) data[el.dataset.key] = v;
+  }
+  return data;
+}
+
+function layerNo() { return Math.max(1, Math.min(99, parseInt($('layerNo').value, 10) || 1)); }
+
+async function control(op) {
+  const g = state.selected;
+  if (!g) return;
+  let data;
+  try { data = formData(); } catch (e) { return toast(e.message, true); }
+  save(g.id, data);
+  const layer = layerNo();
+  const skip = $('skipAnim').checked;
+  try {
+    if (op === 'take' || op === 'cue') {
+      const c = chan();
+      const cur = c?.layers.find((l) => l.layer === layer);
+      // Already this graphic on this layer and playing: a Take updates it instead of re-loading.
+      if (op === 'take' && cur && cur.graphicId === g.id && cur.state === 'playing') {
+        await api('POST', `api/channels/${state.channel}/layers/${layer}/update`, { data, skipAnimation: skip });
+      } else {
+        await api('POST', `api/channels/${state.channel}/layers/${layer}/load`, { graphicId: g.id, data, play: op === 'take' });
+      }
+    } else if (op === 'update') {
+      await api('POST', `api/channels/${state.channel}/layers/${layer}/update`, { data, skipAnimation: skip });
+    } else {
+      await api('POST', `api/channels/${state.channel}/layers/${layer}/${op}`, { skipAnimation: skip });
+    }
+  } catch (e) {
+    toast(`${op === 'cue' ? 'load' : op}: ${e.message}`, true);
+  }
+  refresh();
+}
+
+async function customAction(a) {
+  let payload = {};
+  if (a.schema && a.schema.properties && Object.keys(a.schema.properties).length) {
+    const txt = prompt(`${a.name || a.id}: payload (JSON)`, JSON.stringify(defaultOf({ type: 'object', properties: a.schema.properties })));
+    if (txt === null) return;
+    try { payload = JSON.parse(txt); } catch { return toast('Payload is not valid JSON', true); }
+  }
+  layerOp(layerNo(), 'custom', { id: a.id, payload });
+}
+
+// ---------- preview ----------
+const pv = $('preview'), pctx = pv.getContext('2d');
+const off = document.createElement('canvas'), octx = off.getContext('2d');
+let checker;
+
+function checkerPattern() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 16;
+  const x = c.getContext('2d');
+  x.fillStyle = '#8c8c8c'; x.fillRect(0, 0, 16, 16);
+  x.fillStyle = '#c8c8c8'; x.fillRect(0, 0, 8, 8); x.fillRect(8, 8, 8, 8);
+  return pctx.createPattern(c, 'repeat');
+}
+
+async function pollPreview() {
+  if (document.hidden || state.previewBusy) return;
+  state.previewBusy = true;
+  try {
+    const r = await fetch(`api/channels/${state.channel}/preview?w=640`, { cache: 'no-store' });
+    if (!r.ok) throw new Error('no frame');
+    const w = +r.headers.get('X-Width'), hh = +r.headers.get('X-Height');
+    const buf = new Uint8ClampedArray(await r.arrayBuffer());
+    if (buf.length !== w * hh * 4) throw new Error('bad frame');
+    if (state.view === 'key') for (let i = 0; i < buf.length; i += 4) { buf[i] = buf[i + 1] = buf[i + 2] = buf[i + 3]; buf[i + 3] = 255; }
+    if (state.view === 'fill') for (let i = 0; i < buf.length; i += 4) {
+      const a = buf[i + 3]; buf[i] = buf[i] * a / 255; buf[i + 1] = buf[i + 1] * a / 255; buf[i + 2] = buf[i + 2] * a / 255; buf[i + 3] = 255;
+    }
+    if (off.width !== w || off.height !== hh) { off.width = w; off.height = hh; }   // resizing clears and reallocates
+    octx.putImageData(new ImageData(buf, w, hh), 0, 0);
+    if (pv.width !== w || pv.height !== hh) { pv.width = w; pv.height = hh; checker = null; }
+    if (state.view === 'comp') {
+      checker = checker || checkerPattern();
+      pctx.fillStyle = checker;
+      pctx.fillRect(0, 0, w, hh);
+    } else {
+      pctx.fillStyle = '#000'; pctx.fillRect(0, 0, w, hh);
+    }
+    pctx.drawImage(off, 0, 0);
+    $('noFrame').hidden = true;
+  } catch {
+    $('noFrame').hidden = false;
+  } finally {
+    state.previewBusy = false;
+  }
+}
+
+// ---------- settings ----------
+async function loadDevices() {
+  try { state.devices = await api('GET', 'api/devices'); } catch (e) { toast(`Devices: ${e.message}`, true); }
+}
+
+function deviceOptions(sel, current, role) {
+  const devs = (state.devices?.devices || []).filter((d) => d.canOutput);
+  const keyer = role === 'keyer';
+  const opts = [h('option', { value: '' }, '(choose)')];
+  for (const d of devs) {
+    // In use elsewhere: by another of our channels, or (as the DeckLink driver reports) another program.
+    const mineElsewhere = d.mine && d.mine.channel !== state.channel;
+    let note = '';
+    let disabled = false;
+    if (mineElsewhere) { note = ` (keyer ${d.mine.channel})`; disabled = true; }
+    else if (d.busyPlayback && !d.mine) { note = ' (output busy: another program)'; disabled = true; }
+    else if (d.busyCapture && d.duplex !== 'full') { note = ' (used as an input by another program)'; disabled = true; }
+    else if (d.busyCapture) note = ' (its input is in use; the output side is free)';
+    if (keyer && !d.externalKeying) { note = ' (no card keyer in this profile)'; disabled = true; }
+    const where = keyer && d.keySdi ? `SDI ${d.sdi} fill + SDI ${d.keySdi} key` : `SDI ${d.sdi}`;
+    opts.push(h('option', { value: d.id, selected: d.id === current, disabled: disabled && d.id !== current }, `${where} · ${d.name}${note}`));
+  }
+  sel.replaceChildren(...opts);
+}
+
+function keyModeNow() { return (document.querySelector('input[name=keyMode]:checked') || {}).value || 'dual'; }
+
+function syncSettingsForm() {
+  const km = keyModeNow(), c = chan();
+  const st = c?.settings.output || {};
+  deviceOptions($('sFill'), $('sFill').value || st.fillDevice, km === 'keyer' ? 'keyer' : 'fill');
+  deviceOptions($('sKey'), $('sKey').value || st.keyDevice, 'key');
+  $('fillLbl').textContent = km === 'keyer' ? 'Keyer output' : 'Fill output';
+  $('keyRow').hidden = km !== 'dual';
+  $('levelRow').hidden = km !== 'keyer';
+  $('sLevelOut').textContent = $('sLevel').value;
+  const devs = state.devices?.devices || [];
+  let note = '';
+  if (km === 'keyer' && !devs.some((d) => d.externalKeying))
+    note = 'No output offers the card keyer in the current profile. On a DeckLink Quad 2 it needs the 4 × full-duplex profile (Blackmagic Desktop Video Setup), which changes every connector on the card. "Two outputs" works in any profile.';
+  if (km === 'dual') {
+    const f = devs.find((d) => d.id === $('sFill').value), k = devs.find((d) => d.id === $('sKey').value);
+    if (f && k && f.cardId !== k.cardId) note = 'Key and fill are on different cards: they are only in step if both cards are locked to the same reference.';
+  }
+  $('sNote').textContent = note;
+}
+
+async function openSettings() {
+  await loadDevices();
+  const c = chan();
+  if (!c) return;
+  const s = c.settings;
+  $('setCh').textContent = c.label;
+  $('sLabel').value = s.label || '';
+  $('sMode').replaceChildren(...(state.devices?.modes || []).map((m) => h('option', { value: m.name, selected: m.name === s.output.mode }, m.label)));
+  for (const r of document.querySelectorAll('input[name=keyMode]')) r.checked = r.value === s.output.keyMode;
+  $('sFill').value = ''; $('sKey').value = '';
+  deviceOptions($('sFill'), s.output.fillDevice, s.output.keyMode === 'keyer' ? 'keyer' : 'fill');
+  deviceOptions($('sKey'), s.output.keyDevice, 'key');
+  $('sLevel').value = s.output.keyerLevel ?? 255;
+  $('sPremul').checked = s.output.premultiplied !== false;
+  $('sEnabled').checked = !!s.outputEnabled;
+  $('sNdi').checked = !!s.ndi?.enabled;
+  $('sNdiName').value = s.ndi?.name || '';
+  $('sNdiName').placeholder = `WebKeyer ${s.label || c.id}`;
+  $('sNdiNote').textContent = c.ndi && c.ndi.available === false ? 'This build has no NDI support (build with NDI_SDK_DIR).' : '';
+  $('sOmt').checked = !!s.omt?.enabled;
+  $('sOmtName').value = s.omt?.name || '';
+  $('sOmtName').placeholder = `WebKeyer ${s.label || c.id}`;
+  $('sErr').textContent = (c.settings.outputEnabled && !c.output.running ? c.output.error : '') ||
+    (s.ndi?.enabled && !c.ndi?.running ? c.ndi?.error || '' : '') ||
+    (s.omt?.enabled && !c.omt?.running ? c.omt?.error || '' : '');
+  $('sDelCh').disabled = state.status.channels.length <= 1;
+  $('sAddCh').disabled = state.status.channels.length >= state.status.maxChannels;
+  syncSettingsForm();
+  $('settings').showModal();
+}
+
+async function applySettings(e) {
+  e.preventDefault();
+  const body = {
+    label: $('sLabel').value.trim(),
+    outputEnabled: $('sEnabled').checked,
+    ndi: { enabled: $('sNdi').checked, name: $('sNdiName').value.trim() },
+    omt: { enabled: $('sOmt').checked, name: $('sOmtName').value.trim() },
+    output: {
+      mode: $('sMode').value, keyMode: keyModeNow(), fillDevice: $('sFill').value, keyDevice: keyModeNow() === 'dual' ? $('sKey').value : '',
+      premultiplied: $('sPremul').checked, keyerLevel: +$('sLevel').value,
+    },
+  };
+  $('sErr').textContent = '';
+  $('sApply').disabled = true;
+  try {
+    await api('PUT', `api/channels/${state.channel}/settings`, body);
+    $('settings').close();
+    toast(body.outputEnabled || body.ndi.enabled || body.omt.enabled ? 'Output on' : 'Settings saved, output off');
+  } catch (err) {
+    $('sErr').textContent = err.message;
+  } finally {
+    $('sApply').disabled = false;
+  }
+  await loadDevices();
+  refresh();
+}
+
+// ---------- wiring ----------
+function init() {
+  $('upload').addEventListener('change', (e) => { uploadFiles([...e.target.files]); e.target.value = ''; });
+  const drop = $('drop');
+  for (const ev of ['dragenter', 'dragover']) document.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); });
+  for (const ev of ['dragleave', 'drop']) document.addEventListener(ev, (e) => { e.preventDefault(); if (ev === 'drop' || e.target === document.documentElement) drop.classList.remove('over'); });
+  document.addEventListener('drop', (e) => uploadFiles([...(e.dataTransfer?.files || [])]));
+  $('filter').addEventListener('input', renderGraphics);
+  for (const b of document.querySelectorAll('.seg button')) b.addEventListener('click', () => {
+    state.view = b.dataset.view;
+    for (const x of document.querySelectorAll('.seg button')) x.classList.toggle('on', x === b);
+  });
+  $('take').addEventListener('click', () => control('take'));
+  $('cue').addEventListener('click', () => control('cue'));
+  $('update').addEventListener('click', () => control('update'));
+  $('stop').addEventListener('click', () => control('stop'));
+  $('clear').addEventListener('click', () => control('clear'));
+  $('form').addEventListener('submit', (e) => { e.preventDefault(); control('take'); });
+  $('resetForm').addEventListener('click', () => { if (state.selected) { localStorage.removeItem(`wk.data.${state.selected.id}`); buildForm(state.selected.schema, {}); } });
+  $('clearAll').addEventListener('click', async () => {
+    try { await api('POST', `api/channels/${state.channel}/clear`, {}); } catch (e) { toast(e.message, true); }
+    refresh();
+  });
+  $('settingsBtn').addEventListener('click', openSettings);
+  $('copyUrlBtn').addEventListener('click', copyOutputUrl);
+  $('setForm').addEventListener('change', syncSettingsForm);
+  $('sLevel').addEventListener('input', () => { $('sLevelOut').textContent = $('sLevel').value; });
+  $('sApply').addEventListener('click', applySettings);
+  $('sAddCh').addEventListener('click', async () => {
+    try {
+      const c = await api('POST', 'api/channels', {});
+      state.channel = c.id;
+      $('settings').close();
+      await refresh();
+      openSettings();
+    } catch (e) { $('sErr').textContent = e.message; }
+  });
+  $('sDelCh').addEventListener('click', async () => {
+    const c = chan();
+    if (!c || !confirm(`Remove ${c.label}? Its output stops and its graphics are cleared.`)) return;
+    try {
+      await api('DELETE', `api/channels/${c.id}`);
+      $('settings').close();
+      state.channel = 0;
+      refresh();
+    } catch (e) { $('sErr').textContent = e.message; }
+  });
+
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); loadGraphics(); } });
+  loadDevices().then(refresh);
+  loadGraphics();
+  setInterval(refresh, 1000);
+  setInterval(pollPreview, 200);
+  setInterval(() => { if (!document.hidden) loadGraphics(); }, 15000);
+}
+
+init();

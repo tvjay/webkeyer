@@ -1,0 +1,52 @@
+diff -ru a/src/OMTMultiConnectSocket.cs b/src/OMTMultiConnectSocket.cs
+--- a/src/OMTMultiConnectSocket.cs	2026-12-16 21:08:59.003797658 -0500
++++ b/src/OMTMultiConnectSocket.cs	2026-12-16 21:08:59.019797604 -0500
+@@ -63,9 +63,18 @@
+                     Socket s = null;
+                     try
+                     {
+-                        s = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp);
+-                        s.SetSocketOption(SocketOptionLevel.IPv6, SocketOptionName.IPv6Only, false);
+-                        IAsyncResult ar = s.BeginConnect(next, port, null, null);
++                        s = new Socket(Socket.OSSupportsIPv6 ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
++                        if (Socket.OSSupportsIPv6) s.SetSocketOption(SocketOptionLevel.IPv6, SocketOptionName.IPv6Only, false);
++                        IPAddress target = next;
++                        if (!Socket.OSSupportsIPv6 && next.AddressFamily == AddressFamily.InterNetworkV6)
++                        {
++                            // no IPv6 on this system: use the IPv4 inside an IPv4-mapped address (::ffff:a.b.c.d)
++                            byte[] b = next.GetAddressBytes();
++                            bool mapped = b.Length == 16 && b[10] == 0xff && b[11] == 0xff;
++                            for (int k = 0; mapped && k < 10; k++) if (b[k] != 0) mapped = false;
++                            if (mapped) target = new IPAddress(new byte[] { b[12], b[13], b[14], b[15] });
++                        }
++                        IAsyncResult ar = s.BeginConnect(target, port, null, null);
+                         if (ar.AsyncWaitHandle.WaitOne(timeoutMilliseconds, false))
+                         {
+                             s.EndConnect(ar);
+diff -ru a/src/OMTSend.cs b/src/OMTSend.cs
+--- a/src/OMTSend.cs	2026-12-16 21:08:59.003797658 -0500
++++ b/src/OMTSend.cs	2026-12-16 21:08:59.015797617 -0500
+@@ -68,8 +68,8 @@
+             metadataHandle = new AutoResetEvent(false);
+             listenEvent = new SocketAsyncEventArgs();
+             listenEvent.Completed += OnAccept;
+-            this.listener = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp);
+-            this.listener.SetSocketOption(SocketOptionLevel.IPv6, SocketOptionName.IPv6Only, false);
++            this.listener = new Socket(Socket.OSSupportsIPv6 ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
++            if (Socket.OSSupportsIPv6) this.listener.SetSocketOption(SocketOptionLevel.IPv6, SocketOptionName.IPv6Only, false);
+             this.listener.Bind(endpoint);
+             this.listener.Listen(5);
+             BeginAccept();
+@@ -108,9 +108,9 @@
+                         this.listener.Dispose();
+                         this.listener = null;
+                     }
+-                    this.listener = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp);
+-                    this.listener.SetSocketOption(SocketOptionLevel.IPv6, SocketOptionName.IPv6Only, false);
+-                    this.listener.Bind(new IPEndPoint(IPAddress.IPv6Any, i));
++                    this.listener = new Socket(Socket.OSSupportsIPv6 ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
++                    if (Socket.OSSupportsIPv6) this.listener.SetSocketOption(SocketOptionLevel.IPv6, SocketOptionName.IPv6Only, false);
++                    this.listener.Bind(new IPEndPoint(Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any, i));
+                     this.listener.Listen(5);
+                     break;
+                 }

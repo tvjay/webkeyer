@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebKeyer</title>
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <h1>WebKeyer <small id="server"></small></h1>
+  <nav id="tabs" class="tabs" aria-label="Channels"></nav>
+  <div class="status" id="outStatus"></div>
+  <button id="settingsBtn" class="btn">Output settings</button>
+</header>
+
+<main class="grid">
+  <div class="leftcol">
+  <section class="panel library">
+    <div class="panel-head">
+      <h2>Graphics</h2>
+      <label class="btn small">Upload<input id="upload" type="file" accept=".zip" multiple hidden></label>
+    </div>
+    <div id="drop" class="drop">Drop OGraf .zip packages here</div>
+    <input id="filter" class="filter" type="search" placeholder="Filter">
+    <ul id="glist" class="glist"></ul>
+  </section>
+
+  <section class="panel msgs">
+    <div class="panel-head"><h2>Error log</h2></div>
+    <pre id="log"></pre>
+  </section>
+
+  </div>
+
+  <section class="panel program">
+    <div class="panel-head">
+      <h2>Program <span id="chLabel" class="muted"></span></h2>
+      <div class="head-tools">
+        <button id="copyUrlBtn" class="btn" title="Copy the browser-source URL of this keyer for OBS, vMix and similar">Copy URL</button>
+        <div class="seg" role="group" aria-label="Preview">
+          <button data-view="comp" class="on">Key + fill</button>
+          <button data-view="key">Key</button>
+          <button data-view="fill">Fill</button>
+        </div>
+      </div>
+    </div>
+    <div class="preview-wrap"><canvas id="preview" width="640" height="360"></canvas><div id="noFrame" class="noframe">No picture yet</div></div>
+    <div class="panel-head">
+      <h2>On air</h2>
+      <button id="clearAll" class="btn small danger">Clear all</button>
+    </div>
+    <table class="layers">
+      <thead><tr><th>Layer</th><th>Graphic</th><th>State</th><th></th></tr></thead>
+      <tbody id="layers"></tbody>
+    </table>
+  </section>
+
+  <section class="panel control">
+    <div class="panel-head"><h2 id="gName">Select a graphic</h2></div>
+    <p id="gDesc" class="muted"></p>
+    <div id="ctlBody" hidden>
+      <div class="row">
+        <label>Layer <input id="layerNo" type="number" min="1" max="99" value="1"></label>
+        <label class="check"><input id="skipAnim" type="checkbox"> Skip animation</label>
+      </div>
+      <form id="form" class="form" autocomplete="off"></form>
+      <div class="actions">
+        <button id="take" class="btn take">Take</button>
+        <button id="cue" class="btn">Load</button>
+        <button id="update" class="btn">Update</button>
+        <button id="stop" class="btn">Stop</button>
+        <button id="clear" class="btn danger">Clear</button>
+      </div>
+      <div id="custom" class="actions"></div>
+      <button id="resetForm" class="link">Reset fields to defaults</button>
+    </div>
+  </section>
+</main>
+
+<dialog id="settings">
+  <form method="dialog" id="setForm">
+    <h2>Output settings · <span id="setCh"></span></h2>
+    <label>Channel name <input id="sLabel" placeholder="Keyer 1"></label>
+    <label>Video format <select id="sMode"></select></label>
+    <fieldset>
+      <legend>Key + fill</legend>
+      <label class="radio"><input type="radio" name="keyMode" value="dual"> Two outputs <span class="muted">key on one SDI, fill on another (any card profile)</span></label>
+      <label class="radio"><input type="radio" name="keyMode" value="keyer"> Card keyer <span class="muted">DeckLink external keyer (needs the full-duplex profile)</span></label>
+      <label class="radio"><input type="radio" name="keyMode" value="fill"> Fill only <span class="muted">no key, graphics over black</span></label>
+    </fieldset>
+    <label id="keyRow">Key output <select id="sKey"></select></label>
+    <label><span id="fillLbl">Fill output</span> <select id="sFill"></select></label>
+    <label id="levelRow">Keyer level <input id="sLevel" type="range" min="0" max="255"> <output id="sLevelOut"></output></label>
+    <label class="check"><input id="sPremul" type="checkbox"> Premultiplied fill <span class="muted">(set the switcher's key to "pre-multiplied"; off sends straight fill)</span></label>
+    <p id="sNote" class="note"></p>
+    <label class="check big"><input id="sEnabled" type="checkbox"> Output on</label>
+    <fieldset>
+      <legend>NDI</legend>
+      <label class="check"><input id="sNdi" type="checkbox"> NDI output on <span class="muted">one source with alpha (key included); independent of the SDI output</span></label>
+      <label>Source name <input id="sNdiName" placeholder="WebKeyer 1"></label>
+      <p id="sNdiNote" class="note"></p>
+    </fieldset>
+    <fieldset>
+      <legend>Open Media Transport (OMT)</legend>
+      <label class="check"><input id="sOmt" type="checkbox"> OMT output on <span class="muted">one source with alpha (key included)</span></label>
+      <label>Source name <input id="sOmtName" placeholder="WebKeyer 1"></label>
+    </fieldset>
+    <p id="sErr" class="err"></p>
+    <div class="actions">
+      <button value="cancel" class="btn">Close</button>
+      <button id="sApply" value="default" class="btn take">Apply</button>
+      <span class="spacer"></span>
+      <button id="sAddCh" type="button" class="btn small">Add channel</button>
+      <button id="sDelCh" type="button" class="btn small danger">Remove channel</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>

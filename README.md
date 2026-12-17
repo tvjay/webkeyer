@@ -1,0 +1,159 @@
+# WebKeyer
+
+HTML5 broadcast graphics in the [EBU OGraf](https://ograf.ebu.io/) format, rendered off-screen in Chromium (CEF)
+and played out through Blackmagic DeckLink cards as **SDI fill + key** for a vision mixer's keyer.
+Runs as a service on Debian 13 and is controlled from a web page (port 8400) or its HTTP API.
+
+![WebKeyer control page](screenshots/webkeyer-page.png)
+
+## Requirements
+
+* Debian 13 (trixie), x86-64
+* A Blackmagic DeckLink card with SDI outputs and Blackmagic Desktop Video (driver) installed
+* For WebGL graphics: a GPU with a Vulkan driver (tested with NVIDIA, `nvidia-vulkan-icd`). Without one, set
+  `"gpu": false` and WebKeyer renders on the CPU (fine for plain HTML/CSS graphics, heavy for shaders).
+
+## How it works
+
+```
+OGraf .zip ──upload──► library (/var/lib/webkeyer/graphics)
+                              │  ES module + manifest
+                              ▼
+  web page ──commands──► channel ──► off-screen Chromium page (1920×1080 CSS px, transparent)
+                              │          OGraf load / playAction / updateAction / stopAction / customAction
+                              │          one layer per graphic, stacked by layer number
+                              ▼  premultiplied BGRA, paced by the SDI clock (external begin-frames)
+                        SDI output (DeckLink scheduled playback)
+                          two outputs:  fill on SDI a, key (alpha as luma) on SDI b
+                          card keyer:   IDeckLinkKeyer, fill + key from one full-duplex sub-device
+                          fill only
+```
+
+* **Two outputs** works in any card profile (e.g. a Quad 2 in 8 × half duplex). Both outputs run from the card's clock;
+  WebKeyer checks twice a second that they show the same frame (scheduled stream time) and that their video timing is
+  in phase (hardware clock), and restarts both outputs if the key ever comes up a frame off.
+* **Card keyer** uses the DeckLink's own external keyer: fill on the sub-device's output connector, key on its partner.
+  On a Quad 2 this needs the **4 × full-duplex** profile (Desktop Video Setup), which changes every connector on the card.
+* The fill is **premultiplied** by default (that is how Chromium renders); set the switcher's key to *pre-multiplied*.
+  Untick "Premultiplied fill" to send straight fill instead.
+* Where the card doesn't take RGB for a format (e.g. 1080p 59.94 on a Quad 2 half-duplex output), WebKeyer converts to
+  8-bit 4:2:2 itself (BT.709, video levels).
+* WebGL (used by OGraf Studio's shader backgrounds) runs on the GPU through Vulkan; `"gpu": false` in the config
+  renders it on the CPU instead (SwiftShader, much heavier).
+* Graphics are laid out at 1920×1080 CSS pixels whatever the output format; 720p outputs scale the page.
+* Interlaced formats are rendered at the frame rate (one picture per frame, both fields from it).
+
+## Operating
+
+1. **Output settings** → video format, *Two outputs* (or *Card keyer*), fill and key connectors, **Output on**, Apply.
+   Connectors another program is already using (as the DeckLink driver reports) are marked and can't be picked.
+2. **Upload** (or drop) an OGraf `.zip` from OGraf Studio or any OGraf v1 graphic.
+3. Pick the graphic, set the layer and the fields (built from the graphic's schema), then **Take** (load + play).
+   *Take* on a graphic that is already on air updates it in place. **Load** cues it without playing.
+   **Update**, **Stop** (animates out), **Clear** (removes it). Multi-step graphics: *Play* again = next step.
+4. The preview shows the real rendered frames: fill over a checkerboard, fill, or key.
+
+### NDI output (optional)
+
+Each channel can also send its picture as an **NDI source with alpha** (key included, one stream), independent of the
+SDI output: tick **NDI output on** in Output settings (source name defaults to `WebKeyer <channel>`). The channel's video
+format sets the NDI resolution and frame rate (interlaced formats go out progressive at the frame rate).
+
+* Build with the NDI SDK for Linux: `NDI_SDK_DIR=/path/to/"NDI SDK for Linux" ./build.sh`. Only its headers are used and
+  none are shipped here; without `NDI_SDK_DIR` the app builds with NDI off.
+* Run with the NDI runtime installed (`libndi.so.6`, from https://ndi.video/tools/). It is loaded when an NDI output starts,
+  from `NDI_RUNTIME_DIR_V6`, the folder of the executable, or the system library path. Without it the NDI output reports an error
+  and everything else works.
+* The NDI SDK is under its own license (https://ndi.link/ndisdk_license), not GPL; don't redistribute `libndi` with a WebKeyer
+  package unless that license allows it for you.
+
+### Open Media Transport output (optional)
+
+Each channel can also send an **OMT source with alpha** (https://openmediatransport.org): tick **OMT output on** in Output
+settings. Like NDI it is one stream with the key included, independent of the SDI and NDI outputs. The renderer's
+premultiplied BGRA goes out as is, flagged premultiplied; the library compresses it (VMX1) for receivers that want it.
+
+* Uses [libomt](https://github.com/openmediatransport/libomt) (MIT). Its header is in `third_party/libomt/`; the library
+  itself is loaded when an OMT output starts, from `OMT_RUNTIME_DIR`, the folder of the executable, or the system library
+  path. It needs `libvmx.so` beside it. No prebuilt Linux binary is published: build libomt (and libvmx) from source with the
+  .NET 10 SDK (`build/buildlinuxx64.sh` in the libomt repo, with libomtnet checked out next to it).
+* On a system with IPv6 turned off (kernel `ipv6.disable=1`) stock libomtnet fails ("Address family not supported");
+  apply `third_party/libomt/libomtnet-no-ipv6.patch` to libomtnet (`patch -p1` from its root) before building libomt.
+  Also set `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` for processes that load libomt without ICU (WebKeyer does this itself).
+* Without the library the OMT output reports an error and everything else works.
+
+Nothing goes out on SDI until **Output on** is applied; the outputs come back on by themselves after a restart,
+with nothing on air.
+
+## Install (Debian 13)
+
+```
+sudo apt install ./webkeyer_0.1.0_amd64.deb
+```
+
+Needs Blackmagic Desktop Video (`desktopvideo`) and, for GPU WebGL, the NVIDIA Vulkan driver (`nvidia-vulkan-icd`).
+Config: `/etc/webkeyer/config.json` (port, basic auth, channels, upload limit, `gpu`). State and graphics:
+`/var/lib/webkeyer`. Log: `journalctl -u webkeyer`.
+
+## Build
+
+On Debian 13 with g++, cmake, zlib1g-dev, nlohmann-json3-dev, the DeckLink SDK and a CEF binary distribution
+(linux64 *minimal*, from https://cef-builds.spotifycdn.com):
+
+```
+DECKLINK_SDK_DIR=~/LinuxSDK CEF_DIR=~/cef/cef_binary_..._linux64_minimal ./build.sh   # build/dist/
+VERSION=0.1.0 ./packaging/build-deb.sh                                                 # build/webkeyer_0.1.0_amd64.deb
+```
+
+Run a test copy without installing: `build/dist/webkeyer --port 8401 --state /tmp/wk --www build/dist/www`.
+
+The DeckLink SDK and CEF are not part of this repository; download them yourself under their own licences.
+
+## HTTP API
+
+| Method | Path | Body / notes |
+|---|---|---|
+| GET | `/api/status` | channels with settings, output status, layers |
+| GET | `/api/devices` | DeckLink outputs, connectors, whether another program is using them; video formats |
+| GET | `/api/graphics` | library |
+| POST | `/api/graphics?name=file.zip` | the zip as the request body |
+| DELETE | `/api/graphics/<package>` | |
+| POST | `/api/channels` | add a channel |
+| PUT | `/api/channels/<n>/settings` | `{label, outputEnabled, ndi:{enabled, name}, omt:{enabled, name}, output:{mode, keyMode: dual\|keyer\|fill, fillDevice, keyDevice, premultiplied, keyerLevel}}` |
+| DELETE | `/api/channels/<n>` | |
+| POST | `/api/channels/<n>/layers/<layer>/load` | `{graphicId, data, play}` |
+| POST | `/api/channels/<n>/layers/<layer>/play` | `{delta, goto, skipAnimation}` (next step: play again) |
+| POST | `/api/channels/<n>/layers/<layer>/update` | `{data, skipAnimation}` |
+| POST | `/api/channels/<n>/layers/<layer>/stop` | `{skipAnimation}` |
+| POST | `/api/channels/<n>/layers/<layer>/custom` | `{id, payload}` |
+| POST | `/api/channels/<n>/layers/<layer>/clear` | |
+| POST | `/api/channels/<n>/clear` | clears every layer |
+| GET | `/api/channels/<n>/preview?w=640` | raw RGBA (straight alpha), size in `X-Width` / `X-Height` |
+| GET | `/api/channels/<n>/mirror?since=0&epoch=` | the commands that rebuild the current picture; used by the browser-source page |
+| GET | `/api/health` | short status for monitoring: ok, version, per channel output state and what is on air |
+
+**Browser source (OBS, vMix, ...):** the **Copy URL** button on the control page copies `http://<server>:8400/output.html?channel=<n>`.
+Use it as a 1920x1080 browser source; the page has a transparent background and mirrors what is on air. If basic auth is
+on, the source needs the same sign-in.
+
+The status JSON also carries diagnostics the page does not show: `output.frames`, `late`, `dropped`, `frameWorkUs`
+(time to prepare an output frame), `resyncs`, `pixelFormat`, and `paints` (frames Chromium has drawn).
+
+Example: `curl -X POST -d '{"graphicId":"<id>","data":{"headline":"Alex Morgan"},"play":true}' http://your-server:8400/api/channels/1/layers/10/load`
+
+## Notes and limits
+
+* Uploaded graphics run as JavaScript inside Chromium on the server (no Chromium sandbox: it runs as a hardened
+  systemd service instead). Only let trusted people upload; turn on basic auth in the config for shared networks.
+* Environment: `WEBKEYER_INTERNAL_FRAMES=1` lets Chromium pace its own frames instead of the output clock (debugging);
+  `WEBKEYER_CEF_LOG=1` turns on Chromium warnings in the log.
+* With the output off, the renderer only draws while a preview page is open or a command is being carried out (a browser-source page renders by itself).
+* Audio in graphics is muted (no SDI embedded audio yet).
+* OGraf non-real-time rendering (`goToTime`, `setActionsSchedule`) is not used: WebKeyer plays graphics live.
+
+## Licence
+
+WebKeyer is free software under the [GNU General Public License v3.0 or later](LICENSE).
+The packages it builds bundle the Chromium Embedded Framework (BSD licence) and Chromium (see the CREDITS file shipped
+with them), and the DeckLink API dispatch code from the Blackmagic DeckLink SDK under Blackmagic's SDK licence.
+DeckLink and Desktop Video are trademarks of Blackmagic Design; WebKeyer is not affiliated with Blackmagic Design or the EBU.

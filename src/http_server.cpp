@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 tvjay
+#include "http_server.h"
+
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+
+namespace {
+
+bool sendAll(int fd, const char* p, size_t n) {
+  size_t off = 0;
+  while (off < n) {
+    ssize_t k = send(fd, p + off, n - off, MSG_NOSIGNAL);
+    if (k <= 0) return false;
+    off += (size_t)k;
+  }
+  return true;
+}
+bool sendAll(int fd, const std::string& s) { return sendAll(fd, s.data(), s.size()); }
+
+const char* reason(int status) {
+  switch (status) {
+    case 200: return "OK";
+    case 206: return "Partial Content";
+    case 304: return "Not Modified";
+    case 400: return "Bad Request";
+    case 401: return "Unauthorized";
+    case 403: return "Forbidden";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    case 409: return "Conflict";
+    case 413: return "Payload Too Large";
+    case 416: return "Range Not Satisfiable";
+    case 500: return "Internal Server Error";
+    case 503: return "Service Unavailable";
+    case 504: return "Gateway Timeout";
+    default: return "Error";
+  }
+}
+
+void parseQuery(const std::string& q, std::map<std::string, std::string>& out) {
+  size_t pos = 0;
+  while (pos < q.size()) {
+    size_t amp = q.find('&', pos);
+    if (amp == std::string::npos) amp = q.size();
+    std::string kv = q.substr(pos, amp - pos);
+    size_t eq = kv.find('=');
+    if (eq == std::string::npos) out[HttpServer::urlDecode(kv)] = "";
+    else out[HttpServer::urlDecode(kv.substr(0, eq))] = HttpServer::urlDecode(kv.substr(eq + 1));
+    pos = amp + 1;
+  }
+}
+
+std::string lower(std::string s) {
+  for (auto& c : s) c = (char)tolower((unsigned char)c);
+  return s;
+}
+std::string trim(const std::string& s) {
+  size_t a = s.find_first_not_of(" \t"), b = s.find_last_not_of(" \t\r");
+  return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+}
+
+std::string base64Decode(const std::string& in) {
+  static const std::string tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  int val = 0, bits = -8;
+  for (char c : in) {
+    size_t p = tbl.find(c);
+    if (p == std::string::npos) break;
+    val = (val << 6) + (int)p;
+    bits += 6;
+    if (bits >= 0) {
+      out += (char)((val >> bits) & 0xFF);
+      bits -= 8;
+    }
+  }
+  return out;
+}
+
+bool constEq(const std::string& a, const std::string& b) {
+  unsigned char d = a.size() != b.size();
+  for (size_t i = 0; i < std::max(a.size(), b.size()); ++i)
+    d |= (unsigned char)((i < a.size() ? a[i] : 0) ^ (i < b.size() ? b[i] : 0));
+  return d == 0;
+}
+
+std::string jsonEscape(const std::string& s) {
+  std::string o;
+  for (unsigned char c : s) {
+    if (c == '"' || c == '\\') o += '\\', o += (char)c;
+    else if (c < 0x20) {
+      char b[8];
+      snprintf(b, sizeof b, "\\u%04x", c);
+      o += b;
+    } else o += (char)c;
+  }
+  return o;
+}
+
+}  // namespace
+
+HttpResponse HttpResponse::error(int status, const std::string& msg) {
+  return json("{\"error\":\"" + jsonEscape(msg) + "\"}", status);
+}
+
+std::string HttpServer::urlDecode(const std::string& s) {
+  std::string o;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '%' && i + 2 < s.size() && isxdigit((unsigned char)s[i + 1]) && isxdigit((unsigned char)s[i + 2])) {
+      o += (char)strtol(s.substr(i + 1, 2).c_str(), nullptr, 16);
+      i += 2;
+    } else if (s[i] == '+') o += ' ';
+    else o += s[i];
+  }
+  return o;
+}
+
+std::string HttpServer::mimeType(const std::string& path) {
+  static const std::map<std::string, std::string> m = {
+      {"html", "text/html; charset=utf-8"}, {"htm", "text/html; charset=utf-8"}, {"js", "text/javascript; charset=utf-8"},
+      {"mjs", "text/javascript; charset=utf-8"}, {"css", "text/css; charset=utf-8"}, {"json", "application/json"},
+      {"svg", "image/svg+xml"}, {"png", "image/png"}, {"jpg", "image/jpeg"}, {"jpeg", "image/jpeg"},
+      {"gif", "image/gif"}, {"webp", "image/webp"}, {"avif", "image/avif"}, {"ico", "image/x-icon"},
+      {"woff", "font/woff"}, {"woff2", "font/woff2"}, {"ttf", "font/ttf"}, {"otf", "font/otf"},
+      {"mp4", "video/mp4"}, {"webm", "video/webm"}, {"mov", "video/quicktime"}, {"mp3", "audio/mpeg"},
+      {"wav", "audio/wav"}, {"ogg", "audio/ogg"}, {"txt", "text/plain; charset=utf-8"}, {"wasm", "application/wasm"},
+      {"lottie", "application/json"}};
+  size_t dot = path.rfind('.');
+  if (dot == std::string::npos) return "application/octet-stream";
+  auto it = m.find(lower(path.substr(dot + 1)));
+  return it == m.end() ? "application/octet-stream" : it->second;
+}
+
+bool HttpServer::listenTcp(const std::string& bindAddr, int port) {
+  signal(SIGPIPE, SIG_IGN);
+  int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return false;
+  int one = 1;
+  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  a.sin_port = htons((uint16_t)port);
+  if (inet_pton(AF_INET, bindAddr.empty() ? "0.0.0.0" : bindAddr.c_str(), &a.sin_addr) != 1) {
+    fprintf(stderr, "bad bind address %s\n", bindAddr.c_str());
+    close(fd);
+    return false;
+  }
+  if (bind(fd, (sockaddr*)&a, sizeof a) < 0 || listen(fd, 64) < 0) {
+    fprintf(stderr, "cannot listen on %s:%d: %s\n", bindAddr.c_str(), port, strerror(errno));
+    close(fd);
+    return false;
+  }
+  running_ = true;
+  listenFds_.push_back(fd);
+  acceptThreads_.emplace_back([this, fd] { acceptLoop(fd); });
+  return true;
+}
+
+void HttpServer::acceptLoop(int lfd) {
+  while (running_) {
+    pollfd p{lfd, POLLIN, 0};
+    if (poll(&p, 1, 200) <= 0) continue;
+    sockaddr_storage ss{};
+    socklen_t sl = sizeof ss;
+    int fd = accept4(lfd, (sockaddr*)&ss, &sl, SOCK_CLOEXEC);
+    if (fd < 0) continue;
+    std::string peer = "local";
+    if (ss.ss_family == AF_INET) {
+      char b[INET_ADDRSTRLEN];
+      inet_ntop(AF_INET, &((sockaddr_in*)&ss)->sin_addr, b, sizeof b);
+      peer = b;
+    }
+    if (active_ >= kMaxConnections) {   // overloaded: refuse instead of piling up threads
+      static const char busy[] = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+      send(fd, busy, sizeof busy - 1, MSG_NOSIGNAL);
+      close(fd);
+      continue;
+    }
+    ++active_;
+    std::thread([this, fd, peer] {
+      serve(fd, peer);
+      close(fd);
+      --active_;
+    }).detach();
+  }
+}
+
+void HttpServer::stop() {
+  if (!running_.exchange(false)) return;
+  for (auto& t : acceptThreads_)
+    if (t.joinable()) t.join();
+  for (int fd : listenFds_) close(fd);
+  listenFds_.clear();
+  for (int i = 0; i < 30 && active_ > 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+}
+
+HttpResponse HttpServer::dispatch(HttpRequest& r) {
+  auto it = routes_.find(r.method + " " + r.path);
+  if (it != routes_.end()) return it->second(r);
+  const Prefix* best = nullptr;
+  bool pathKnown = false;
+  for (auto& p : prefixes_) {
+    if (r.path.compare(0, p.pre.size(), p.pre) != 0) continue;
+    pathKnown = true;
+    if (p.method != r.method) continue;
+    if (!best || p.pre.size() > best->pre.size()) best = &p;
+  }
+  if (best) {
+    r.tail = r.path.substr(best->pre.size());
+    return best->h(r);
+  }
+  for (auto& kv : routes_)
+    if (kv.first.substr(kv.first.find(' ') + 1) == r.path) pathKnown = true;
+  return pathKnown ? HttpResponse::error(405, "method not allowed") : HttpResponse::error(404, "not found");
+}
+
+void HttpServer::serve(int fd, const std::string& peer) {
+  timeval tv{15, 0};
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+
+  std::string buf;
+  char tmp[65536];
+  for (int keep = 0; keep < 100 && running_; ++keep) {
+    size_t hdrEnd;
+    while ((hdrEnd = buf.find("\r\n\r\n")) == std::string::npos) {
+      if (buf.size() > 32768) return;
+      ssize_t n = recv(fd, tmp, sizeof tmp, 0);
+      if (n <= 0) return;
+      buf.append(tmp, (size_t)n);
+    }
+    HttpRequest r;
+    r.peer = peer;
+    std::string head = buf.substr(0, hdrEnd);
+    buf.erase(0, hdrEnd + 4);
+    size_t eol = head.find("\r\n");
+    std::string line = head.substr(0, eol);
+    size_t s1 = line.find(' '), s2 = line.find(' ', s1 + 1);
+    if (s1 == std::string::npos || s2 == std::string::npos) return;
+    r.method = line.substr(0, s1);
+    std::string target = line.substr(s1 + 1, s2 - s1 - 1);
+    bool http10 = line.compare(s2 + 1, std::string::npos, "HTTP/1.0") == 0;
+    size_t qm = target.find('?');
+    r.path = urlDecode(target.substr(0, qm));
+    if (qm != std::string::npos) parseQuery(target.substr(qm + 1), r.query);
+    size_t pos = eol == std::string::npos ? head.size() : eol + 2;
+    while (pos < head.size()) {
+      size_t e = head.find("\r\n", pos);
+      if (e == std::string::npos) e = head.size();
+      std::string h = head.substr(pos, e - pos);
+      size_t c = h.find(':');
+      if (c != std::string::npos) r.headers[lower(trim(h.substr(0, c)))] = trim(h.substr(c + 1));
+      pos = e + 2;
+    }
+    bool keepAlive = !http10 && lower(r.header("connection")) != "close";
+
+    HttpResponse res;
+    size_t clen = r.header("content-length").empty() ? 0 : strtoull(r.header("content-length").c_str(), nullptr, 10);
+    bool bodyOk = true;
+    if (clen > maxBody_) {
+      res = HttpResponse::error(413, "upload too large (limit " + std::to_string(maxBody_ >> 20) + " MB)");
+      keepAlive = false;
+      bodyOk = false;
+    } else {
+      while (buf.size() < clen) {
+        ssize_t n = recv(fd, tmp, sizeof tmp, 0);
+        if (n <= 0) return;
+        buf.append(tmp, (size_t)n);
+      }
+      if (buf.size() == clen) r.body = std::move(buf), buf.clear();   // the usual case: no copy of a big upload
+      else {
+        r.body = buf.substr(0, clen);
+        buf.erase(0, clen);
+      }
+    }
+
+    if (bodyOk) {
+      bool loopback = peer == "127.0.0.1";
+      // Local requests (the renderer loading its page and graphics) need no sign-in.
+      if (!loopback && !authUser_.empty()) {
+        std::string a = r.header("authorization");
+        std::string cred = a.compare(0, 6, "Basic ") == 0 ? base64Decode(a.substr(6)) : std::string();
+        if (!constEq(cred, authUser_ + ":" + authPass_)) {
+          res = HttpResponse::error(401, "sign in required");
+          res.headers = "WWW-Authenticate: Basic realm=\"WebKeyer\"\r\n";
+        } else res = dispatch(r);
+      } else {
+        res = dispatch(r);
+      }
+    }
+
+    std::string conn = keepAlive ? "keep-alive" : "close";
+    std::string cache = res.cache ? "Cache-Control: no-cache\r\n" : "Cache-Control: no-store\r\n";
+    if (!res.file.empty()) {
+      int ffd = open(res.file.c_str(), O_RDONLY | O_CLOEXEC);
+      struct stat st{};
+      if (ffd < 0 || fstat(ffd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        if (ffd >= 0) close(ffd);
+        res = HttpResponse::error(404, "not found");
+      } else {
+        off_t size = st.st_size, from = 0, to = size - 1;
+        int status = 200;
+        std::string range = r.header("range");
+        if (range.compare(0, 6, "bytes=") == 0 && range.find(',') == std::string::npos) {
+          std::string spec = range.substr(6);
+          size_t dash = spec.find('-');
+          if (dash != std::string::npos) {
+            std::string a = spec.substr(0, dash), b = spec.substr(dash + 1);
+            if (a.empty() && !b.empty()) from = std::max<off_t>(0, size - (off_t)strtoll(b.c_str(), nullptr, 10));
+            else {
+              from = (off_t)strtoll(a.c_str(), nullptr, 10);
+              if (!b.empty()) to = std::min<off_t>(size - 1, (off_t)strtoll(b.c_str(), nullptr, 10));
+            }
+            status = 206;
+          }
+        }
+        if (status == 206 && (from > to || from >= size)) {
+          close(ffd);
+          std::string h = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" + std::to_string(size) +
+                          "\r\nContent-Length: 0\r\nConnection: " + conn + "\r\n\r\n";
+          if (!sendAll(fd, h) || !keepAlive) return;
+          continue;
+        }
+        off_t len = size ? to - from + 1 : 0;
+        std::string h = "HTTP/1.1 " + std::to_string(status) + " " + reason(status) + "\r\nContent-Type: " +
+                        (res.contentType.empty() || res.contentType == "application/json" ? mimeType(res.file) : res.contentType) +
+                        "\r\nContent-Length: " + std::to_string(len) + "\r\nAccept-Ranges: bytes\r\n" + cache +
+                        "Connection: " + conn + "\r\n" + res.headers;
+        if (status == 206)
+          h += "Content-Range: bytes " + std::to_string(from) + "-" + std::to_string(to) + "/" + std::to_string(size) + "\r\n";
+        h += "\r\n";
+        bool ok = sendAll(fd, h);
+        if (r.method != "HEAD") {
+          lseek(ffd, from, SEEK_SET);
+          while (ok && len > 0) {
+            ssize_t n = read(ffd, tmp, (size_t)std::min<off_t>(len, (off_t)sizeof tmp));
+            if (n <= 0) break;
+            ok = sendAll(fd, tmp, (size_t)n);
+            len -= n;
+          }
+        }
+        close(ffd);
+        if (!ok || !keepAlive) return;
+        continue;
+      }
+    }
+    std::string h = "HTTP/1.1 " + std::to_string(res.status) + " " + reason(res.status) + "\r\nContent-Type: " +
+                    res.contentType + "\r\nContent-Length: " + std::to_string(res.body.size()) + "\r\n" + cache +
+                    "Connection: " + conn + "\r\n" + res.headers + "\r\n";
+    if (!sendAll(fd, h) || !sendAll(fd, res.body) || !keepAlive) return;
+  }
+}

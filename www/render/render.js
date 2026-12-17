@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 tvjay
+//
+// WebKeyer renderer: runs inside the off-screen Chromium of one channel. Hosts OGraf v1 graphics
+// (ES modules whose default export is a class extending HTMLElement) on numbered layers.
+// The server sends commands with window.wkHost.cmd({...}); answers go back as console messages
+// "@@wk {json}", which the server reads.
+
+const stage = document.getElementById('stage');
+const layers = new Map();   // layer number -> { wrap, el, queue }
+let tagSeq = 0;
+const tags = new Map();     // module namespace -> custom element name
+
+function report(o) {
+  let s;
+  try { s = JSON.stringify(o); } catch { s = JSON.stringify({ ...o, result: null }); }
+  console.log('@@wk ' + s);
+}
+function log(text) { report({ event: 'log', text }); }
+
+window.addEventListener('error', (e) => {
+  const where = e.filename ? ` (${e.filename.split('/').pop().split('?')[0]}:${e.lineno})` : '';
+  log(`error: ${e.message}${where}`);
+});
+window.addEventListener('unhandledrejection', (e) => {
+  log(`error: ${(e.reason && (e.reason.message || e.reason)) || 'unhandled promise rejection'}`);
+});
+
+function withTimeout(p, ms, what) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${what} did not finish within ${ms / 1000} s`)), ms);
+    Promise.resolve(p).then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  });
+}
+
+// OGraf methods resolve with an optional ReturnPayload { statusCode, statusMessage, ... }.
+function checkPayload(r, what) {
+  if (r && typeof r === 'object' && typeof r.statusCode === 'number' && r.statusCode >= 400) {
+    throw new Error(`${what}: ${r.statusMessage || 'error ' + r.statusCode}`);
+  }
+  return r === undefined ? null : r;
+}
+
+function need(n) {
+  const l = layers.get(n);
+  if (!l) throw new Error(`nothing loaded on layer ${n}`);
+  return l;
+}
+
+async function clearLayer(n) {
+  const l = layers.get(n);
+  if (!l) return;
+  layers.delete(n);
+  try {
+    if (typeof l.el.dispose === 'function') await withTimeout(l.el.dispose({}), 3000, 'dispose');
+  } catch (e) {
+    log(`warning: layer ${n}: ${e.message}`);
+  }
+  l.wrap.remove();
+}
+
+function placeLayer(wrap, n) {
+  // Keep DOM order = layer order (z-index alone is not enough for some stacking contexts).
+  const after = [...stage.children].find((c) => Number(c.dataset.layer) > n);
+  stage.insertBefore(wrap, after || null);
+}
+
+const ops = {
+  async load(c) {
+    await clearLayer(c.layer);
+    const mod = await import(c.url);
+    const Graphic = mod.default;
+    if (typeof Graphic !== 'function') {
+      throw new Error('the graphic module has no default export (an HTMLElement class)');
+    }
+    // One element name per module: definitions can never be removed, so reloading must not add new ones.
+    let tag = tags.get(mod);
+    if (!tag) {
+      tag = `wk-graphic-${++tagSeq}`;
+      customElements.define(tag, class extends Graphic {});
+      tags.set(mod, tag);
+    }
+    const wrap = document.createElement('div');
+    wrap.className = 'layer';
+    wrap.dataset.layer = String(c.layer);
+    wrap.style.zIndex = String(c.layer);
+    const el = document.createElement(tag);
+    wrap.appendChild(el);
+    placeLayer(wrap, c.layer);
+    const entry = { wrap, el };
+    layers.set(c.layer, entry);
+    try {
+      const r = await withTimeout(el.load({
+        data: c.data,
+        renderType: 'realtime',
+        renderCharacteristics: { resolution: { width: 1920, height: 1080 }, frameRate: c.fps },
+      }), 15000, 'load');
+      return checkPayload(r, 'load');
+    } catch (e) {
+      if (layers.get(c.layer) === entry) layers.delete(c.layer);
+      wrap.remove();
+      throw e;
+    }
+  },
+  async play(c) {
+    const { el } = need(c.layer);
+    const p = { skipAnimation: !!c.skipAnimation };
+    if (c.goto !== undefined && c.goto !== null) p.goto = c.goto;
+    else p.delta = c.delta ?? 1;
+    return checkPayload(await withTimeout(el.playAction(p), 30000, 'play'), 'play');
+  },
+  async update(c) {
+    const { el } = need(c.layer);
+    return checkPayload(await withTimeout(el.updateAction({ data: c.data, skipAnimation: !!c.skipAnimation }), 30000, 'update'), 'update');
+  },
+  async stop(c) {
+    const { el } = need(c.layer);
+    return checkPayload(await withTimeout(el.stopAction({ skipAnimation: !!c.skipAnimation }), 30000, 'stop'), 'stop');
+  },
+  async custom(c) {
+    const { el } = need(c.layer);
+    if (typeof el.customAction !== 'function') throw new Error('this graphic has no custom actions');
+    return checkPayload(await withTimeout(el.customAction({ id: c.actionId, payload: c.payload }), 30000, 'custom action'), 'custom action');
+  },
+  async clear(c) {
+    await clearLayer(c.layer);
+    return null;
+  },
+};
+
+// One queue per layer: a play right after a load waits for the load; other layers aren't held up.
+const queues = new Map();
+
+window.wkHost = {
+  cmd(c) {
+    const key = c.layer ?? -1;
+    const prev = queues.get(key) || Promise.resolve();
+    const run = prev.then(async () => {
+      try {
+        const op = ops[c.op];
+        if (!op) throw new Error(`unknown command ${c.op}`);
+        const result = await op(c);
+        report({ event: 'reply', id: c.id, ok: true, result: result ?? null });
+      } catch (e) {
+        report({ event: 'reply', id: c.id, ok: false, error: String((e && e.message) || e) });
+      }
+    });
+    queues.set(key, run);
+  },
+};
+
+report({ event: 'ready' });

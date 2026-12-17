@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "remove" ] && [ -d /run/systemd/system ]; then
+  systemctl disable webkeyer.service >/dev/null 2>&1 || true
+  systemctl daemon-reload || true
+fi
+
+# The graphics library and channel settings in /var/lib/webkeyer are kept on
+# remove; delete them only on purge.
+if [ "$1" = "purge" ]; then
+  rm -rf /var/lib/webkeyer
+  deluser --system webkeyer >/dev/null 2>&1 || true
+fi
+
+exit 0
