@@ -1,0 +1,23 @@
+{
+  "$schema": "https://ograf.ebu.io/v1/specification/json-schemas/graphics/schema.json",
+  "id": "tone-test-1khz",
+  "name": "1 kHz Test Tone",
+  "description": "Test graphic that plays a continuous sine tone (default 1000 Hz at -20 dBFS, both channels) while on air, with a small on-screen indicator.",
+  "version": "1.0.0",
+  "author": { "name": "Test" },
+  "main": "graphic.mjs",
+  "supportsRealTime": true,
+  "supportsNonRealTime": false,
+  "stepCount": 1,
+  "renderRequirements": [
+    { "resolution": { "width": { "exact": 1920 }, "height": { "exact": 1080 } } }
+  ],
+  "schema": {
+    "type": "object",
+    "properties": {
+      "frequency": { "type": "number", "title": "Frequency (Hz)", "default": 1000, "minimum": 20, "maximum": 20000 },
+      "level": { "type": "number", "title": "Level (dBFS)", "default": -20, "minimum": -60, "maximum": 0 },
+      "label": { "type": "string", "title": "Label", "default": "1 kHz TONE" }
+    }
+  }
+}

@@ -180,7 +180,7 @@ Example: `curl -X POST -d '{"graphicId":"<id>","data":{"headline":"Alex Morgan"}
 * Environment: `WEBKEYER_INTERNAL_FRAMES=1` lets Chromium pace its own frames instead of the output clock (debugging);
   `WEBKEYER_CEF_LOG=1` turns on Chromium warnings in the log.
 * With the output off, the renderer only draws while a preview page is open or a command is being carried out (a browser-source page renders by itself).
-* Audio in graphics is muted (no SDI embedded audio yet).
+* SDI embedded audio is on the fill output only; the key output carries none.
 * OGraf non-real-time rendering (`goToTime`, `setActionsSchedule`) is not used: WebKeyer plays graphics live.
 
 ## Licence
