@@ -25,6 +25,17 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .pill.ok::before { background: var(--green); } .pill.bad::before { background: var(--red); } .pill.warn::before { background: var(--amber); }
 .pill.plain::before { display: none; }
 .pill.ok { color: var(--text); } .pill.bad { border-color: var(--red); color: #ff9592; } .pill.warn { color: var(--text); }
+.statusdd { position: relative; }
+.statusdd summary { cursor: pointer; list-style: none; user-select: none; max-width: 46vw; overflow: hidden; text-overflow: ellipsis; }
+.statusdd summary::-webkit-details-marker { display: none; }
+.statusdd summary::after { content: "▾"; margin-left: 4px; color: var(--muted); font-size: 11px; }
+.statusdd[open] summary { border-color: var(--accent); }
+.statusdd .menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; min-width: 300px; max-width: 80vw; padding: 6px 4px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
+.srow { display: flex; align-items: center; gap: 8px; padding: 5px 10px; font-size: 12.5px; }
+.srow::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
+.srow.ok::before { background: var(--green); } .srow.bad::before { background: var(--red); } .srow.warn::before { background: var(--amber); }
+.srow.bad { color: #ff9592; }
 .topbar > .btn { height: 28px; padding: 0 14px; font-size: 13px; display: inline-flex; align-items: center; margin-left: 4px; }
 
 .btn { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 7px 14px; cursor: pointer; }

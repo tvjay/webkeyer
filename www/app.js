@@ -79,7 +79,7 @@ async function refresh() {
   try {
     state.status = await api('GET', 'api/status');
   } catch (e) {
-    $('outStatus').replaceChildren(h('span', { class: 'pill bad' }, 'Server not answering'));
+    showStatus([{ cls: 'bad', text: 'Server not answering' }]);
     return;
   }
   const s = state.status;
@@ -100,52 +100,58 @@ function renderTabs() {
     h('span', { class: `dot ${t.dot}` }), t.label)));
 }
 
+// One summary pill (worst state + a short label) that drops down to the full list.
+function showStatus(rows) {
+  const hard = rows.filter((r) => !r.soft);
+  const worst = hard.some((r) => r.cls === 'bad') ? 'bad' : hard.some((r) => r.cls === 'warn') ? 'warn' : hard.some((r) => r.cls === 'ok') ? 'ok' : '';
+  const issue = hard.find((r) => r.cls === 'bad') || hard.find((r) => r.cls === 'warn');
+  const sum = $('statusSum');
+  sum.className = `pill ${worst}`;
+  sum.firstChild.textContent = issue ? issue.text : 'Status';
+  // Only the list is rebuilt, so an open menu stays open while the audio level changes.
+  setChildren($('statusMenu'), JSON.stringify(rows), () => rows.map((r) => h('div', { class: `srow ${r.cls}` }, r.text)));
+}
+
 function renderOutStatus() {
   const c = chan();
   if (!c) return;
-  const o = c.output, st = c.settings.output, pills = [];
+  const o = c.output, st = c.settings.output, rows = [];   // rows: {cls, text, soft}; soft = shown in the list but never colours the summary
   const modeLabel = (state.devices?.modes || []).find((m) => m.name === st.mode)?.label || st.mode;
-  if (o.running) {
-    const km = { dual: 'two outputs', keyer: 'card keyer', fill: 'fill only' }[st.keyMode];
-    const f = outName(st.fillDevice);
-    const route = st.keyMode === 'dual' ? `${outName(st.keyDevice)} (Key) and ${f} (Fill)` : st.keyMode === 'keyer' ? `${f} (Key + Fill, card keyer)` : `${f} (Fill only)`;
-    pills.push(h('span', { class: 'pill ok', title: km }, `Output on ${route} @ ${modeLabel.replace(/ /g, '')}`));
-    if (st.keyMode === 'dual' && o.keyAligned !== undefined) {
-      pills.push(o.keyAligned
-        ? h('span', { class: 'pill ok', title: `key ${o.keyPhaseUs} µs from fill` }, 'Key aligned')
-        : h('span', { class: 'pill bad' }, `Key ${o.keyFrameOffset} frame(s) off`));
-    }
-    if (o.referenceLocked !== undefined) {
-      pills.push(h('span', { class: `pill ${o.referenceLocked ? 'ok' : 'warn'}`, title: 'Reference (genlock) input' },
-        o.referenceLocked ? 'Genlock locked' : 'Genlock: free run'));
-    }
-    if (o.late || o.dropped) pills.push(h('span', { class: 'pill warn' }, `late ${o.late} · dropped ${o.dropped}`));
-  } else if (c.settings.outputEnabled) {
-    pills.push(h('span', { class: 'pill bad', title: o.error }, `Output failed: ${o.error || 'not running'}`));
-  } else if (!c.ndi?.running && !c.settings.ndi?.enabled && !c.omt?.running && !c.settings.omt?.enabled) {
-    pills.push(h('span', { class: 'pill' }, 'Output off · preview only'));
-  }
-  if (c.ndi?.running) {
-    const n = c.ndi.connections || 0;
-    pills.push(h('span', { class: 'pill ok', title: 'NDI source with alpha' }, `NDI "${c.ndi.name}" · ${n} receiver${n === 1 ? '' : 's'}`));
-  } else if (c.settings.ndi?.enabled) {
-    pills.push(h('span', { class: 'pill bad', title: c.ndi?.error }, `NDI failed: ${c.ndi?.error || 'not running'}`));
-  }
-  if (c.omt?.running) {
-    const n = c.omt.connections || 0;
-    pills.push(h('span', { class: 'pill ok', title: 'OMT source with alpha' }, `OMT "${c.omt.name}" · ${n} connection${n === 1 ? '' : 's'}`));
-  } else if (c.settings.omt?.enabled) {
-    pills.push(h('span', { class: 'pill bad', title: c.omt?.error }, `OMT failed: ${c.omt?.error || 'not running'}`));
-  }
+  const add = (cls, text, soft) => rows.push({ cls, text, soft: !!soft });
+  // Order: audio (goes out on every output, so no list of them), key, genlock, SDI, NDI, OMT.
   if (o.running || c.ndi?.running || c.omt?.running) {
-    const outs = [o.running && o.audio && 'SDI', c.ndi?.running && 'NDI', c.omt?.running && 'OMT'].filter(Boolean).join(' + ');
     const pk = c.audio?.active ? c.audio.peak : 0;
     const db = pk > 0 ? Math.max(-60, Math.round(20 * Math.log10(pk))) : null;
-    pills.push(h('span', { class: `pill ${db === null ? '' : db > -1 ? 'warn' : 'ok'}`, title: `Sound goes out on: ${outs || 'none'}` },
-      db === null ? 'Audio: silent' : `Audio ${db} dB`));
+    add(db === null ? '' : db > -1 ? 'warn' : 'ok', db === null ? 'Audio: silent' : `Audio ${db} dB`);
   }
-  if (!c.rendererReady) pills.push(h('span', { class: 'pill warn' }, 'Renderer starting'));
-  setChildren($('outStatus'), pills.map((p) => p.outerHTML).join(''), () => pills);
+  if (o.running) {
+    if (st.keyMode === 'dual' && o.keyAligned !== undefined) {
+      add(o.keyAligned ? 'ok' : 'bad', o.keyAligned ? 'Key aligned' : `Key ${o.keyFrameOffset} frame(s) off`);
+    }
+    if (o.referenceLocked !== undefined) add(o.referenceLocked ? 'ok' : 'warn', o.referenceLocked ? 'Genlock locked' : 'Genlock: free run', !o.referenceLocked);
+    const n = (id) => outName(id).replace(/^SDI\s*/, '');
+    const route = st.keyMode === 'dual' ? `${n(st.keyDevice)} (Key) and ${n(st.fillDevice)} (Fill)` : st.keyMode === 'keyer' ? `${n(st.fillDevice)} (Key + Fill, card keyer)` : `${n(st.fillDevice)} (Fill only)`;
+    add('ok', `SDI output on ${route} @ ${modeLabel.replace(/ /g, '')}`);
+    if (o.late || o.dropped) add('warn', `late ${o.late} · dropped ${o.dropped}`);
+  } else if (c.settings.outputEnabled) {
+    add('bad', `SDI output failed: ${o.error || 'not running'}`);
+  } else if (!c.ndi?.running && !c.settings.ndi?.enabled && !c.omt?.running && !c.settings.omt?.enabled) {
+    add('', 'Output off · preview only');
+  }
+  if (c.ndi?.running) {
+    const k = c.ndi.connections || 0;
+    add('ok', `NDI · ${k} receiver${k === 1 ? '' : 's'}`);
+  } else if (c.settings.ndi?.enabled) {
+    add('bad', `NDI failed: ${c.ndi?.error || 'not running'}`);
+  }
+  if (c.omt?.running) {
+    const k = c.omt.connections || 0;
+    add('ok', `OMT · ${k} receiver${k === 1 ? '' : 's'}`);
+  } else if (c.settings.omt?.enabled) {
+    add('bad', `OMT failed: ${c.omt?.error || 'not running'}`);
+  }
+  if (!c.rendererReady) add('warn', 'Renderer starting');
+  showStatus(rows);
   $('chLabel').textContent = `· ${c.label}`;
   $('log').textContent = c.log.length ? c.log.join('\n') : 'No errors.';
 }
@@ -625,6 +631,7 @@ function init() {
   $('filter').addEventListener('input', renderGraphics);
   $('aUpload').addEventListener('change', (e) => { uploadSounds([...e.target.files]); e.target.value = ''; });
   $('aDelete').addEventListener('click', deleteSound);
+  document.addEventListener('click', (e) => { if (!$('statusDD').contains(e.target)) $('statusDD').open = false; });
   $('aVol').addEventListener('input', () => { $('aVolOut').textContent = `${$('aVol').value}%`; });
   $('soundBox').addEventListener('change', () => { soundData(); updateSoundSummary(); });
   for (const b of document.querySelectorAll('.seg button')) b.addEventListener('click', () => {
