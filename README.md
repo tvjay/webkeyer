@@ -120,7 +120,7 @@ The browser-source page (`output.html`) plays the same layer sounds, so OBS and 
 ## Install (Debian 13)
 
 ```
-sudo apt install ./webkeyer_0.1.0_amd64.deb
+sudo apt install ./webkeyer_0.1.3_amd64.deb
 ```
 
 Needs Blackmagic Desktop Video (`desktopvideo`) and, for GPU WebGL, the NVIDIA Vulkan driver (`nvidia-vulkan-icd`).
@@ -134,7 +134,7 @@ On Debian 13 with g++, cmake, zlib1g-dev, nlohmann-json3-dev, the DeckLink SDK a
 
 ```
 DECKLINK_SDK_DIR=~/LinuxSDK CEF_DIR=~/cef/cef_binary_..._linux64_minimal ./build.sh   # build/dist/
-VERSION=0.1.0 ./packaging/build-deb.sh                                                 # build/webkeyer_0.1.0_amd64.deb
+VERSION=0.1.3 ./packaging/build-deb.sh                                                 # build/webkeyer_0.1.3_amd64.deb
 ```
 
 Run a test copy without installing: `build/dist/webkeyer --port 8401 --state /tmp/wk --www build/dist/www`.
