@@ -110,10 +110,10 @@ class Channel {
   bool browserClosed() const { return closed_; }   // removed channel whose browser is gone: safe to free
   nlohmann::ordered_json status() const;
   std::vector<std::pair<std::string, std::string>> claims() const { return output_.claims(); }
-  bool outputRunning() const { return output_.running(); }
 
   // Downscaled preview of the newest frame as straight-alpha RGBA (for a canvas).
-  std::string preview(int width, int& outW, int& outH) const;
+  // frame = number of the picture; when it equals `since` (not 0) nothing is sampled and the result is empty.
+  std::string preview(int width, int& outW, int& outH, uint64_t since, uint64_t& frame) const;
 
   // Commands that built the current picture, so a browser page (OBS, vMix) can mirror it.
   // Returns {epoch, seq, reset, cmds:[{seq, ...cmd}]} with the commands after `since`.
@@ -142,6 +142,7 @@ class Channel {
   void idleClock();
   void log(const std::string& line);
 
+  std::mutex applyMu_;  // one apply() at a time: it stops and starts the output threads
   const int id_;
   const int port_;
   mutable std::mutex mu_;
@@ -161,12 +162,14 @@ class Channel {
 
   mutable std::mutex frameMu_;
   std::vector<uint8_t> frame_;  // newest painted frame, premultiplied BGRA
+  uint64_t frameSeq_;           // changes with every new picture (and a resize); starts from the clock, never 0
   std::atomic<uint64_t> paints_{0};
 
   std::mutex cmdMu_;
   std::condition_variable cmdCv_;
   std::map<std::string, nlohmann::ordered_json> replies_;
-  std::set<std::string> abandoned_;  // timed-out command ids whose late reply is to be dropped
+  bool pageGone_ = false;           // the browser has closed
+  std::set<std::string> waiting_;  // command ids someone is waiting for; any other reply is dropped
   std::atomic<uint64_t> cmdSeq_{0};
 
   mutable std::mutex mirMu_;

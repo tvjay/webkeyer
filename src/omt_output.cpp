@@ -94,18 +94,17 @@ bool OmtOutput::start(const std::string& name, int width, int height, int rateN,
     return false;
   }
   sender_ = s;
-  name_ = name, w_ = width, h_ = height, rateN_ = rateN, rateD_ = rateD;
+  w_ = width, h_ = height, rateN_ = rateN, rateD_ = rateD;
   src_ = std::move(src), tick_ = std::move(tick);
-  address_.clear();
-  if (gLib.getaddress) {
-    char a[OMT_MAX_STRING_LENGTH] = {0};
-    if (gLib.getaddress(s, a, sizeof a) > 0) address_ = a;
-  }
+  char addr[OMT_MAX_STRING_LENGTH] = {0};
+  if (gLib.getaddress && gLib.getaddress(s, addr, sizeof addr) <= 0) addr[0] = 0;
   frames_ = 0, connections_ = 0;
   if (audio_) audio_->start(reader_);
   {
     std::lock_guard<std::mutex> l(mu_);
     error_.clear();
+    name_ = name;
+    address_ = addr;
   }
   stopReq_ = false;
   running_ = true;
@@ -145,9 +144,10 @@ void OmtOutput::run() {
   af.SampleRate = kAudioRate;
   af.Channels = 2;
   int64_t frameNo = 0, sent = 0;
+  uint64_t seq = 0;   // picture in `buf`
   while (!stopReq_) {
     if (tick_) tick_();
-    src_(buf);   // premultiplied BGRA as rendered: sent as is, flagged premultiplied
+    src_(buf, seq);   // premultiplied BGRA as rendered: sent as is, flagged premultiplied
     if (audio_) {
       int64_t upTo = audioSamplesUpTo(++frameNo, rateN_, rateD_);
       int n = (int)(upTo - sent);
@@ -165,6 +165,7 @@ void OmtOutput::run() {
 }
 
 json OmtOutput::status() const {
+  std::lock_guard<std::mutex> l(mu_);
   json j = {{"running", running_.load()}};
   if (running_) {
     j["name"] = name_;
@@ -172,7 +173,6 @@ json OmtOutput::status() const {
     j["frames"] = frames_.load();
     j["connections"] = connections_.load();
   }
-  std::lock_guard<std::mutex> l(mu_);
   if (!error_.empty()) j["error"] = error_;
   return j;
 }

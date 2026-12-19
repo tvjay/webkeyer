@@ -24,6 +24,7 @@ NdiSettings NdiSettings::fromJson(const json& j) {
 #ifdef WEBKEYER_NDI
 
 #include <dlfcn.h>
+#include <unistd.h>
 
 #include "Processing.NDI.Lib.h"
 
@@ -96,7 +97,11 @@ bool NdiOutput::start(const std::string& name, int width, int height, int rateN,
     return false;
   }
   sender_ = s;
-  name_ = name, w_ = width, h_ = height, rateN_ = rateN, rateD_ = rateD;
+  {
+    std::lock_guard<std::mutex> l(mu_);
+    name_ = name;
+  }
+  w_ = width, h_ = height, rateN_ = rateN, rateD_ = rateD;
   src_ = std::move(src), tick_ = std::move(tick);
   frames_ = 0, connections_ = 0;
   if (audio_) audio_->start(reader_);
@@ -130,9 +135,10 @@ void NdiOutput::run() {
   // Audio: planar 32-bit float (FLTP), the samples of this video frame (800/801 at 59.94, exact over time).
   std::vector<float> pcm;
   int64_t frameNo = 0, sent = 0;
+  uint64_t seq = 0;   // picture in `out`
   while (!stopReq_) {
     if (tick_) tick_();
-    src_(in);
+    const bool fresh = src_(in, seq);
     if (audio_) {
       int64_t upTo = audioSamplesUpTo(++frameNo, rateN_, rateD_);
       int n = (int)(upTo - sent);
@@ -143,10 +149,11 @@ void NdiOutput::run() {
                                  (uint8_t*)pcm.data(), n * (int)sizeof(float));
       lib->send_send_audio_v3(s, &af);
     }
-    // Premultiplied BGRA from the renderer -> straight BGRA, which is what NDI carries.
+    // Premultiplied BGRA from the renderer -> straight BGRA, which is what NDI carries. A picture that has
+    // not changed is still there from last time.
     const uint8_t* p = in.data();
     uint8_t* d = out.data();
-    for (size_t i = 0, n = (size_t)w_ * h_; i < n; ++i, p += 4, d += 4) {
+    for (size_t i = 0, n = fresh ? (size_t)w_ * h_ : 0; i < n; ++i, p += 4, d += 4) {
       uint32_t a = p[3];
       if (a == 255) { memcpy(d, p, 4); continue; }
       if (a == 0) { d[0] = d[1] = d[2] = d[3] = 0; continue; }
@@ -176,13 +183,13 @@ void NdiOutput::run() {}
 #endif
 
 json NdiOutput::status() const {
+  std::lock_guard<std::mutex> l(mu_);
   json j = {{"available", compiledIn()}, {"running", running_.load()}};
   if (running_) {
     j["name"] = name_;
     j["frames"] = frames_.load();
     j["connections"] = connections_.load();
   }
-  std::lock_guard<std::mutex> l(mu_);
   if (!error_.empty()) j["error"] = error_;
   return j;
 }

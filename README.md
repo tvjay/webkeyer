@@ -154,13 +154,19 @@ The DeckLink SDK and CEF are not part of this repository; download them yourself
 | PUT | `/api/channels/<n>/settings` | `{label, outputEnabled, ndi:{enabled, name}, omt:{enabled, name}, output:{mode, keyMode: dual\|keyer\|fill, fillDevice, keyDevice, premultiplied, keyerLevel}}` |
 | DELETE | `/api/channels/<n>` | |
 | POST | `/api/channels/<n>/layers/<layer>/load` | `{graphicId, data, play}` |
+| POST | `/api/channels/<n>/layers/<layer>/name` | `{name}`: call this layer by name from now on (1-32 letters, digits, `-` `_`, not only digits). An empty name removes it. A name belongs to one layer; reusing it moves it. `load` also takes `layerName` |
+| GET | `/api/channels/<n>/layers/names` | the names in use on this channel and the layer number each points to |
+| GET | `/api/channels/<n>/layers` | every loaded layer: graphic, fields (`data`), `state` (loaded, playing, stopped), `layerName` when it has one |
+| GET | `/api/channels/<n>/layers/<layer>` | one layer, plus the graphic's field `schema` and `customActions` |
+| POST | `/api/channels/<n>/layers/<layer>/on` | `{data, skipAnimation}`: optional field changes, then bring it on air. Does nothing more if it is already on air |
+| POST | `/api/channels/<n>/layers/<layer>/off` | `{skipAnimation}`: animate out; the graphic stays loaded, `on` brings it back. Does nothing if it is not on air |
 | POST | `/api/channels/<n>/layers/<layer>/play` | `{delta, goto, skipAnimation}` (next step: play again) |
-| POST | `/api/channels/<n>/layers/<layer>/update` | `{data, skipAnimation}` |
+| POST | `/api/channels/<n>/layers/<layer>/update` | `{data, play, skipAnimation}`: only the fields you send change; `play: true` also brings it on air |
 | POST | `/api/channels/<n>/layers/<layer>/stop` | `{skipAnimation}` |
 | POST | `/api/channels/<n>/layers/<layer>/custom` | `{id, payload}` |
 | POST | `/api/channels/<n>/layers/<layer>/clear` | |
 | POST | `/api/channels/<n>/clear` | clears every layer |
-| GET | `/api/channels/<n>/preview?w=640` | raw RGBA (straight alpha), size in `X-Width` / `X-Height` |
+| GET | `/api/channels/<n>/preview?w=640` | raw RGBA (straight alpha), size in `X-Width` / `X-Height`; add `&since=<X-Frame of the last answer>` to get an empty answer with `X-Unchanged: 1` while the picture is the same |
 | GET | `/api/channels/<n>/mirror?since=0&epoch=` | the commands that rebuild the current picture; used by the browser-source page |
 | GET | `/api/health` | short status for monitoring: ok, version, per channel output state and what is on air |
 
@@ -170,6 +176,24 @@ on, the source needs the same sign-in.
 
 The status JSON also carries diagnostics the page does not show: `output.frames`, `late`, `dropped`, `frameWorkUs`
 (time to prepare an output frame), `resyncs`, `pixelFormat`, and `paints` (frames Chromium has drawn).
+
+**Driving a layer from a button box (Companion, Stream Deck, a browser):** every layer action except `load` also answers
+`GET`, with the fields in the query string. `play`, `skipAnimation`, `delta` and `goto` are options, every other
+parameter is a field of the graphic (write `data.<field>` if a field has one of those names). Values are typed by the
+graphic's schema.
+
+```
+GET /api/channels/1/layers/1/update?headline=Alex%20Morgan    change one field
+GET /api/channels/1/layers/1/on?headline=Alex%20Morgan        set it and bring layer 1 on air
+GET /api/channels/1/layers/1/off                              take layer 1 off air
+```
+
+**Layer names:** anywhere a layer number goes in a URL, a name works too (`/api/channels/1/layers/lowerthird/on`, case
+does not matter). Names are kept across restarts (`layernames.json` in the state folder), so they can stay set while the
+layer itself is empty; the layer's graphic is gone after a restart, as before.
+
+Typical sequence for a lower third on layer 1: `load` once (cued, nothing on air), then `on` with the name, `update` for
+the next name while it is on air, `off` when done. `GET /api/channels/<n>/layers/<layer>` lists the field names.
 
 Example: `curl -X POST -d '{"graphicId":"<id>","data":{"headline":"Alex Morgan"},"play":true}' http://your-server:8400/api/channels/1/layers/10/load`
 

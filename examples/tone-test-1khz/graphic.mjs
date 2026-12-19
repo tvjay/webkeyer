@@ -33,6 +33,9 @@ class ToneTest extends HTMLElement {
 
   async dispose() {
     this._stopTone();
+    const ctx = this._ctx;
+    this._ctx = null;
+    if (ctx) setTimeout(() => ctx.close().catch(() => {}), 200); // after the fade-out
     if (this._ro) this._ro.disconnect();
     this._root.innerHTML = "";
     return { statusCode: 200 };

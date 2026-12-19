@@ -24,8 +24,9 @@ struct OmtSettings {
 
 class OmtOutput {
  public:
-  // Copies the newest rendered frame (premultiplied BGRA, width*height*4) into dst.
-  using FrameSource = std::function<void(std::vector<uint8_t>& dst)>;
+  // Copies the newest rendered frame (premultiplied BGRA, width*height*4) into dst and its number into seq.
+  // When seq already is that number dst is left alone and the result is false.
+  using FrameSource = std::function<bool(std::vector<uint8_t>& dst, uint64_t& seq)>;
   using Tick = std::function<void()>;
 
   ~OmtOutput() { stop(); }

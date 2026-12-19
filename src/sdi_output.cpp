@@ -75,6 +75,8 @@ struct SdiOutput::Lane : public IDeckLinkVideoOutputCallback {
   bool enabled = false, started = false;
   bool audio = false;  // embedded audio is on this output
 
+  ~Lane() { release(); }  // a lane that fails half-way through start must give the output back too
+
   HRESULT QueryInterface(REFIID, LPVOID* ppv) override {
     *ppv = nullptr;
     return E_NOINTERFACE;
@@ -230,8 +232,11 @@ SdiOutput::~SdiOutput() { stop(); }
 
 bool SdiOutput::start(const OutputSettings& s, FrameSource src, Tick tick, std::string& err) {
   stop();
-  s_ = s;
-  mode_ = findVideoMode(s.mode);
+  {
+    std::lock_guard<std::mutex> l(mu_);
+    s_ = s;
+    mode_ = findVideoMode(s.mode);
+  }
   if (!mode_) return err = "unknown video mode " + s.mode, false;
   if (s.fillDevice.empty()) return err = "choose a fill output", false;
   if (s.keyMode == "dual") {
@@ -245,10 +250,14 @@ bool SdiOutput::start(const OutputSettings& s, FrameSource src, Tick tick, std::
   resyncs_ = 0;
   if (!startOnce(err)) {
     teardown();
+    std::lock_guard<std::mutex> l(mu_);
     lastError_ = err;
     return false;
   }
-  lastError_.clear();
+  {
+    std::lock_guard<std::mutex> l(mu_);
+    lastError_.clear();
+  }
   {
     std::lock_guard<std::mutex> ml(monMu_);
     monitorRun_ = true;
@@ -261,6 +270,7 @@ bool SdiOutput::startOnce(std::string& err) {
   std::lock_guard<std::mutex> l(mu_);
   size_t px = (size_t)mode_->width * mode_->height * 4;
   latest_.assign(px, 0);
+  latestSeq_ = 0;
   late_ = dropped_ = scheduled_ = 0;
   offsetKnown_ = false;
   keyFrameOffset_ = 0;
@@ -386,7 +396,7 @@ void SdiOutput::scheduleNext() {
     slots.push_back(s);
   }
   auto t0 = std::chrono::steady_clock::now();
-  if (src_) src_(latest_);
+  if (src_) src_(latest_, latestSeq_);
 
   // Write every lane's picture straight into its DeckLink frame, in horizontal stripes on a few
   // threads (two 1080p pictures at 59.94 must fit well inside one frame time).
@@ -504,14 +514,16 @@ void SdiOutput::monitor() {
       std::string err;
       if (!startOnce(err)) {
         fprintf(stderr, "output: restart failed: %s\n", err.c_str());
-        lastError_ = err;
         teardown();
+        std::lock_guard<std::mutex> l(mu_);
+        lastError_ = err;
       }
     }
   }
 }
 
 json SdiOutput::status() const {
+  std::lock_guard<std::mutex> l(mu_);
   json j;
   j["running"] = running_.load();
   j["settings"] = s_.toJson();
@@ -533,7 +545,6 @@ json SdiOutput::status() const {
     j["resyncs"] = resyncs_.load();
   }
   // Reference input (genlock) on the fill device.
-  std::lock_guard<std::mutex> l(mu_);
   j["audio"] = !lanes_.empty() && lanes_[0]->audio;
   if (j["audio"].get<bool>()) {
     uint32_t queued = 0;   // samples the card holds ready to play (should stay at a few frames' worth)
@@ -553,6 +564,7 @@ json SdiOutput::status() const {
 
 std::vector<std::pair<std::string, std::string>> SdiOutput::claims() const {
   std::vector<std::pair<std::string, std::string>> c;
+  std::lock_guard<std::mutex> l(mu_);
   if (!running_) return c;
   if (s_.keyMode == "keyer") c.push_back({s_.fillDevice, "keyer"});
   else c.push_back({s_.fillDevice, "fill"});

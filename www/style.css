@@ -133,8 +133,6 @@ dialog select { width: 100%; }
 .snaplist .acts .btn { padding: 3px 9px; font-size: 12px; }
 
 /* target layer picker in the On air header */
-.layerpick { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
-.layerpick input { width: 56px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; color: var(--text); }
 .layers tr.target td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .layers tr { cursor: default; }
 

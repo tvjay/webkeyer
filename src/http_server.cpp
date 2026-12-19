@@ -17,6 +17,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <exception>
 
 namespace {
 
@@ -95,6 +97,16 @@ bool constEq(const std::string& a, const std::string& b) {
   for (size_t i = 0; i < std::max(a.size(), b.size()); ++i)
     d |= (unsigned char)((i < a.size() ? a[i] : 0) ^ (i < b.size() ? b[i] : 0));
   return d == 0;
+}
+
+// "Date: ...\r\n" (graphics read the time of day from it).
+std::string dateHeader() {
+  time_t t = time(nullptr);
+  tm g{};
+  gmtime_r(&t, &g);
+  char b[64];
+  strftime(b, sizeof b, "Date: %a, %d %b %Y %H:%M:%S GMT\r\n", &g);
+  return b;
 }
 
 std::string jsonEscape(const std::string& s) {
@@ -191,8 +203,20 @@ void HttpServer::acceptLoop(int lfd) {
       continue;
     }
     ++active_;
+    {
+      std::lock_guard<std::mutex> l(connMu_);
+      conns_.insert(fd);
+    }
     std::thread([this, fd, peer] {
-      serve(fd, peer);
+      try {
+        serve(fd, peer);
+      } catch (const std::exception& e) {
+        fprintf(stderr, "http: connection dropped: %s\n", e.what());
+      }
+      {
+        std::lock_guard<std::mutex> l(connMu_);
+        conns_.erase(fd);
+      }
       close(fd);
       --active_;
     }).detach();
@@ -205,18 +229,34 @@ void HttpServer::stop() {
     if (t.joinable()) t.join();
   for (int fd : listenFds_) close(fd);
   listenFds_.clear();
+  {
+    // Idle keep-alive connections stop waiting for a next request; answers being sent still go out.
+    std::lock_guard<std::mutex> l(connMu_);
+    for (int fd : conns_) shutdown(fd, SHUT_RD);
+  }
   for (int i = 0; i < 30 && active_ > 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
 }
 
+HttpResponse HttpServer::safeDispatch(HttpRequest& r) {
+  try {
+    return dispatch(r);
+  } catch (const std::exception& e) {
+    fprintf(stderr, "http: %s %s: %s\n", r.method.c_str(), r.path.c_str(), e.what());
+    return HttpResponse::error(500, "internal error");
+  }
+}
+
 HttpResponse HttpServer::dispatch(HttpRequest& r) {
-  auto it = routes_.find(r.method + " " + r.path);
+  // HEAD is answered like GET without the body, for pages and files only: some /api/ GETs are commands.
+  const std::string method = r.method == "HEAD" && r.path.compare(0, 5, "/api/") != 0 ? "GET" : r.method;
+  auto it = routes_.find(method + " " + r.path);
   if (it != routes_.end()) return it->second(r);
   const Prefix* best = nullptr;
   bool pathKnown = false;
   for (auto& p : prefixes_) {
     if (r.path.compare(0, p.pre.size(), p.pre) != 0) continue;
     pathKnown = true;
-    if (p.method != r.method) continue;
+    if (p.method != method) continue;
     if (!best || p.pre.size() > best->pre.size()) best = &p;
   }
   if (best) {
@@ -231,6 +271,7 @@ HttpResponse HttpServer::dispatch(HttpRequest& r) {
 void HttpServer::serve(int fd, const std::string& peer) {
   timeval tv{15, 0};
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);  // a client that stops reading must not hold the thread
 
   std::string buf;
   char tmp[65536];
@@ -243,7 +284,6 @@ void HttpServer::serve(int fd, const std::string& peer) {
       buf.append(tmp, (size_t)n);
     }
     HttpRequest r;
-    r.peer = peer;
     std::string head = buf.substr(0, hdrEnd);
     buf.erase(0, hdrEnd + 4);
     size_t eol = head.find("\r\n");
@@ -269,9 +309,21 @@ void HttpServer::serve(int fd, const std::string& peer) {
 
     HttpResponse res;
     size_t clen = r.header("content-length").empty() ? 0 : strtoull(r.header("content-length").c_str(), nullptr, 10);
+    // Sign-in is checked before the body is read, so a stranger can't make the server hold a big upload.
+    // Local requests (the renderer loading its page and graphics) need no sign-in.
+    bool allowed = true;
+    if (peer != "127.0.0.1" && !authUser_.empty()) {
+      std::string a = r.header("authorization");
+      std::string cred = a.compare(0, 6, "Basic ") == 0 ? base64Decode(a.substr(6)) : std::string();
+      allowed = constEq(cred, authUser_ + ":" + authPass_);
+    }
+    if (!allowed) {
+      res = HttpResponse::error(401, "sign in required");
+      res.headers = "WWW-Authenticate: Basic realm=\"WebKeyer\"\r\n";
+    }
     bool bodyOk = true;
-    if (clen > maxBody_) {
-      res = HttpResponse::error(413, "upload too large (limit " + std::to_string(maxBody_ >> 20) + " MB)");
+    if (clen > (allowed ? maxBody_ : std::min<size_t>(maxBody_, 65536))) {
+      if (allowed) res = HttpResponse::error(413, "upload too large (limit " + std::to_string(maxBody_ >> 20) + " MB)");
       keepAlive = false;
       bodyOk = false;
     } else {
@@ -287,23 +339,10 @@ void HttpServer::serve(int fd, const std::string& peer) {
       }
     }
 
-    if (bodyOk) {
-      bool loopback = peer == "127.0.0.1";
-      // Local requests (the renderer loading its page and graphics) need no sign-in.
-      if (!loopback && !authUser_.empty()) {
-        std::string a = r.header("authorization");
-        std::string cred = a.compare(0, 6, "Basic ") == 0 ? base64Decode(a.substr(6)) : std::string();
-        if (!constEq(cred, authUser_ + ":" + authPass_)) {
-          res = HttpResponse::error(401, "sign in required");
-          res.headers = "WWW-Authenticate: Basic realm=\"WebKeyer\"\r\n";
-        } else res = dispatch(r);
-      } else {
-        res = dispatch(r);
-      }
-    }
+    if (bodyOk && allowed) res = safeDispatch(r);
 
     std::string conn = keepAlive ? "keep-alive" : "close";
-    std::string cache = res.cache ? "Cache-Control: no-cache\r\n" : "Cache-Control: no-store\r\n";
+    std::string cache = dateHeader() + (res.cache ? "Cache-Control: no-cache\r\n" : "Cache-Control: no-store\r\n");
     if (!res.file.empty()) {
       int ffd = open(res.file.c_str(), O_RDONLY | O_CLOEXEC);
       struct stat st{};
@@ -360,6 +399,6 @@ void HttpServer::serve(int fd, const std::string& peer) {
     std::string h = "HTTP/1.1 " + std::to_string(res.status) + " " + reason(res.status) + "\r\nContent-Type: " +
                     res.contentType + "\r\nContent-Length: " + std::to_string(res.body.size()) + "\r\n" + cache +
                     "Connection: " + conn + "\r\n" + res.headers + "\r\n";
-    if (!sendAll(fd, h) || !sendAll(fd, res.body) || !keepAlive) return;
+    if (!sendAll(fd, h) || (r.method != "HEAD" && !sendAll(fd, res.body)) || !keepAlive) return;
   }
 }

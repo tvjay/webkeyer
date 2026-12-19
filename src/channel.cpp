@@ -100,10 +100,7 @@ void ChannelClient::OnLoadError(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFram
   if (!frame->IsMain() || code == ERR_ABORTED) return;
   ch_->onConsole("renderer page failed to load (" + text.ToString() + "), retrying", (int)LOGSEVERITY_ERROR, url.ToString(), 0);
   CefRefPtr<CefBrowser> b = browser;
-  std::thread([b] {
-    std::this_thread::sleep_for(std::chrono::seconds(2));
-    postToUi([b] { b->Reload(); });
-  }).detach();
+  CefPostDelayedTask(TID_UI, new FnTask([b] { b->Reload(); }), 2000);
 }
 
 void ChannelClient::OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, TerminationStatus status, int code,
@@ -143,6 +140,7 @@ Channel::Channel(int id, ChannelSettings s, int httpPort) : id_(id), port_(httpP
   if (!m) m = &videoModes()[0], s_.output.mode = m->name;
   width_ = m->width, height_ = m->height, fps_ = m->fps();
   frame_.assign((size_t)width_ * height_ * 4, 0);
+  frameSeq_ = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
   lastViewerMs_ = steadyMs();   // draw for a few seconds after start so the first preview has a picture
   client_ = new ChannelClient(this);
   idleThread_ = std::thread([this] { idleClock(); });
@@ -183,6 +181,9 @@ void Channel::closeBrowser() {
 
 void Channel::onBrowser(CefRefPtr<CefBrowser> b) {
   browser_ = b;
+  // Removed while the browser was still being created. Not closed right here: Chromium is still busy
+  // creating it and crashes.
+  if (closing_) postToUi([b] { b->GetHost()->CloseBrowser(true); });
   // Not muted: the audio handler hears what the page plays (the server has no sound card output of its
   // own; --mute-audio keeps Chromium from opening one).
 }
@@ -195,7 +196,12 @@ void Channel::audioError(const std::string& m) {
 void Channel::onBrowserClosed() {
   browser_ = nullptr;
   pageReady_ = false;
-  closed_ = true;
+  {
+    std::lock_guard<std::mutex> l(cmdMu_);
+    pageGone_ = true;
+  }
+  cmdCv_.notify_all();  // nobody is going to answer any more
+  closed_ = true;       // last: from here on the channel may be freed
 }
 
 void Channel::requestFrame() {
@@ -227,8 +233,10 @@ void Channel::idleClock() {
       std::lock_guard<std::mutex> l(mu_);
       fps = fps_;
     }
-    if (!output_.running() && !ndi_.running() && !omt_.running() && !closing_ && steadyMs() - lastViewerMs_ < 3000) requestFrame();
-    std::this_thread::sleep_for(std::chrono::microseconds((int64_t)(1e6 / std::max(1.0, fps))));
+    bool draw = !output_.running() && !ndi_.running() && !omt_.running() && !closing_ && steadyMs() - lastViewerMs_ < 3000;
+    if (draw) requestFrame();
+    // Nothing to pace: look again a few times a second instead of at the frame rate.
+    std::this_thread::sleep_for(std::chrono::microseconds(draw ? (int64_t)(1e6 / std::max(1.0, fps)) : 50000));
   }
 }
 
@@ -238,6 +246,7 @@ void Channel::onPaint(const void* buffer, int w, int h) {
   if ((size_t)w * h * 4 != frame_.size()) return;  // a frame from before a resize
   memcpy(frame_.data(), buffer, frame_.size());
   ++paints_;
+  ++frameSeq_;
 }
 
 void Channel::log(const std::string& line) {
@@ -271,7 +280,7 @@ void Channel::onPageEvent(const json& ev) {
   if (event == "reply") {
     std::lock_guard<std::mutex> l(cmdMu_);
     std::string rid = ev.value("id", "");
-    if (abandoned_.erase(rid)) return;   // the caller gave up on it already
+    if (!waiting_.count(rid)) return;   // the caller gave up on it already
     replies_[rid] = ev;
     cmdCv_.notify_all();
     return;
@@ -299,6 +308,18 @@ void Channel::journalAdd(const json& cmdIn) {
   c.erase("id");
   std::lock_guard<std::mutex> l(mirMu_);
   if (mirEpoch_.empty()) mirEpoch_ = std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+  if (op == "swap") {
+    // The kept commands move to their new layer numbers instead of the swap being kept as well (the list
+    // would grow with every move). Pages that are open start over with the new epoch.
+    int other = cmdIn.value("other", -1);
+    for (auto& e : journal_) {
+      int n = e.value("layer", -1);
+      if (n == layer) e["layer"] = other;
+      else if (n == other) e["layer"] = layer;
+    }
+    mirEpoch_ = std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+    return;
+  }
   // Keep only what is needed to rebuild the picture: a load or clear replaces everything earlier on
   // that layer; otherwise a command replaces the earlier ones of its own kind (update, or play/stop).
   auto sameKind = [&](const std::string& o) {
@@ -341,14 +362,17 @@ json Channel::command(const json& cmdIn, int timeoutMs) {
   std::string id = std::to_string(id_) + "-" + std::to_string(++cmdSeq_);
   cmd["id"] = id;
   std::string js = "window.wkHost && window.wkHost.cmd(" + cmd.dump() + ");";
+  {
+    std::lock_guard<std::mutex> l(cmdMu_);
+    waiting_.insert(id);
+  }
   postToUi([this, js] {
     if (browser_) browser_->GetMainFrame()->ExecuteJavaScript(js, "webkeyer://command", 0);
   });
   std::unique_lock<std::mutex> l(cmdMu_);
-  bool got = cmdCv_.wait_for(l, std::chrono::milliseconds(timeoutMs), [&] { return replies_.count(id) > 0; });
-  if (!got) {
-    if (abandoned_.size() > 64) abandoned_.clear();
-    abandoned_.insert(id);
+  bool got = cmdCv_.wait_for(l, std::chrono::milliseconds(timeoutMs), [&] { return replies_.count(id) > 0 || pageGone_; });
+  waiting_.erase(id);
+  if (!got || !replies_.count(id)) {
     return {{"ok", false}, {"error", "the graphic did not answer in time"}};
   }
   json r = replies_[id];
@@ -361,6 +385,7 @@ json Channel::command(const json& cmdIn, int timeoutMs) {
 bool Channel::apply(const ChannelSettings& s, std::string& err) {
   const VideoMode* m = findVideoMode(s.output.mode);
   if (!m) return err = "unknown video mode " + s.output.mode, false;
+  std::lock_guard<std::mutex> applyLock(applyMu_);
   bool resized = false;
   {
     std::lock_guard<std::mutex> l(mu_);
@@ -377,6 +402,7 @@ bool Channel::apply(const ChannelSettings& s, std::string& err) {
     {
       std::lock_guard<std::mutex> l(frameMu_);
       frame_.assign((size_t)m->width * m->height * 4, 0);
+      ++frameSeq_;
     }
     int fps = std::max(1, (int)(m->fps() + 0.5));
     postToUi([this, fps] {
@@ -388,10 +414,13 @@ bool Channel::apply(const ChannelSettings& s, std::string& err) {
       host->Invalidate(PET_VIEW);
     });
   }
-  auto src = [this](std::vector<uint8_t>& dst) {
+  auto src = [this](std::vector<uint8_t>& dst, uint64_t& seq) {
     std::lock_guard<std::mutex> l(frameMu_);
+    if (seq == frameSeq_) return false;
+    seq = frameSeq_;
     if (dst.size() == frame_.size()) memcpy(dst.data(), frame_.data(), dst.size());
     else std::fill(dst.begin(), dst.end(), 0);
+    return true;
   };
   bool ok = true;
   output_.setAudio(&audio_);
@@ -465,8 +494,13 @@ json Channel::status() const {
   return j;
 }
 
-std::string Channel::preview(int width, int& outW, int& outH) const {
+std::string Channel::preview(int width, int& outW, int& outH, uint64_t since, uint64_t& frame) const {
   noteViewer();
+  {
+    std::lock_guard<std::mutex> l(frameMu_);
+    frame = frameSeq_;
+  }
+  if (since && since == frame) return "";
   int sw, sh;
   {
     std::lock_guard<std::mutex> l2(mu_);
@@ -484,6 +518,7 @@ std::string Channel::preview(int width, int& outW, int& outH) const {
     // Sample under the lock (no divisions, no per-pixel branching); the SDI frame copy waits at most this long.
     std::lock_guard<std::mutex> l(frameMu_);
     if ((size_t)sw * sh * 4 != frame_.size()) return "";
+    frame = frameSeq_;
     for (int y = 0; y < outH; ++y) {
       const uint8_t* row = frame_.data() + (size_t)ys[y] * sw * 4;
       for (int x = 0; x < outW; ++x, d += 4) memcpy(d, row + xs[x], 4);

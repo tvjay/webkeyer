@@ -32,11 +32,11 @@ class GraphicsStore {
   nlohmann::ordered_json list() const;
   // Resolves a URL tail "<package>/<path>" to a file on disk, or "" when outside the library.
   std::string resolveFile(const std::string& tail) const;
-  const std::string& root() const { return root_; }
 
  private:
   std::vector<Graphic> scanPackage(const std::string& package, std::string* firstError) const;
   std::string root_;
+  std::mutex uploadMu_;  // one upload or removal at a time
   mutable std::mutex mu_;
   std::vector<Graphic> graphics_;
 };

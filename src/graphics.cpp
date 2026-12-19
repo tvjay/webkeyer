@@ -2,12 +2,12 @@
 // Copyright (c) 2026 tvjay
 #include "graphics.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <random>
-#include <sstream>
 
 #include "util.h"
 #include "zip.h"
@@ -49,6 +49,17 @@ std::string urlEncodePath(const std::string& s) {
   }
   return o;
 }
+
+// Deletes a temporary folder when it goes out of scope, however that happens.
+struct TempDir {
+  fs::path path;
+  ~TempDir() {
+    std::error_code ec;
+    if (!path.empty()) fs::remove_all(path, ec);
+  }
+};
+
+const char kPrev[] = ".prev-";  // ".prev-<package>": the previous copy while a package is being replaced
 
 }  // namespace
 
@@ -127,15 +138,17 @@ std::vector<Graphic> GraphicsStore::scanPackage(const std::string& package, std:
         if (rel.empty() || rel.compare(0, 2, "..") == 0) err = "\"main\" points outside the package";
         else if (!fs::is_regular_file(mp)) err = "main module " + main + " is missing";
       }
+      g.id = package + "/" + (g.dir.empty() ? "" : g.dir + "/") + g.manifestFile;
+      // Fields of the wrong type throw here, so such a graphic is refused instead of breaking every listing.
+      if (err.empty()) (void)g.toJson().dump();
     } catch (const std::exception& e) {
-      err = std::string("manifest is not valid JSON: ") + e.what();
+      err = std::string("manifest is not usable: ") + e.what();
     }
     if (!err.empty()) {
       if (firstError && firstError->empty()) *firstError = g.manifestFile + ": " + err;
       fprintf(stderr, "graphics: skipping %s/%s: %s\n", package.c_str(), m.filename().c_str(), err.c_str());
       continue;
     }
-    g.id = package + "/" + (g.dir.empty() ? "" : g.dir + "/") + g.manifestFile;
     g.uploadedAt = meta.value("uploadedAt", (int64_t)0);
     g.rev = meta.value("rev", 1);
     out.push_back(std::move(g));
@@ -146,9 +159,27 @@ std::vector<Graphic> GraphicsStore::scanPackage(const std::string& package, std:
 void GraphicsStore::scan() {
   std::vector<Graphic> all;
   std::error_code ec;
+  // Left over from an upload that was cut off (power, crash): put back a package whose replacement never
+  // arrived, delete the rest.
+  std::vector<std::string> hidden;
   for (auto& e : fs::directory_iterator(root_, ec)) {
     std::string name = e.path().filename().string();
-    if (!e.is_directory() || name.empty() || name[0] == '.') continue;
+    if (name.rfind(".upload-", 0) == 0 || name.rfind(".old-", 0) == 0 || name.rfind(kPrev, 0) == 0) hidden.push_back(name);
+  }
+  for (auto& name : hidden) {
+    fs::path p = fs::path(root_) / name;
+    if (name.rfind(kPrev, 0) == 0) {
+      fs::path dest = fs::path(root_) / name.substr(sizeof kPrev - 1);
+      if (!fs::exists(dest, ec)) {
+        fs::rename(p, dest, ec);
+        continue;
+      }
+    }
+    fs::remove_all(p, ec);
+  }
+  for (auto& e : fs::directory_iterator(root_, ec)) {
+    std::string name = e.path().filename().string();
+    if (!e.is_directory(ec) || name.empty() || name[0] == '.') continue;
     auto v = scanPackage(name, nullptr);
     all.insert(all.end(), v.begin(), v.end());
   }
@@ -157,14 +188,15 @@ void GraphicsStore::scan() {
 }
 
 bool GraphicsStore::upload(const std::string& zip, const std::string& fileName, std::vector<Graphic>& added, std::string& err) {
+  std::lock_guard<std::mutex> ul(uploadMu_);
   std::mt19937_64 rng{std::random_device{}()};
   std::string tmpName = ".upload-" + std::to_string(rng());
   fs::path tmp = fs::path(root_) / tmpName;
   std::error_code ec;
   fs::create_directories(tmp, ec);
   if (ec) return err = "cannot create " + tmp.string() + ": " + ec.message(), false;
+  TempDir cleanup{tmp};   // after the final rename there is nothing left there to delete
   auto fail = [&](const std::string& m) {
-    fs::remove_all(tmp, ec);
     err = m;
     return false;
   };
@@ -185,15 +217,22 @@ bool GraphicsStore::upload(const std::string& zip, const std::string& fileName, 
       if (g.package == pkg) rev = std::max(rev, g.rev + 1);
   }
   json meta = {{"uploadedAt", nowMs()}, {"file", fileName}, {"rev", rev}};
-  std::ofstream(tmp / ".webkeyer.json") << meta.dump(2);
-  if (fs::exists(dest)) {
-    fs::path old = fs::path(root_) / (".old-" + std::to_string(rng()));
+  std::ofstream(tmp / ".webkeyer.json") << meta.dump(2, ' ', false, json::error_handler_t::replace);
+  // The old copy is only deleted once the new one is in place.
+  fs::path old = fs::path(root_) / (kPrev + pkg);
+  fs::remove_all(old, ec);
+  bool replaced = fs::exists(dest, ec);
+  if (replaced) {
     fs::rename(dest, old, ec);
     if (ec) return fail("cannot replace " + pkg + ": " + ec.message());
-    fs::remove_all(old, ec);
   }
   fs::rename(tmp, dest, ec);
-  if (ec) return fail("cannot store " + pkg + ": " + ec.message());
+  if (ec) {
+    std::string why = ec.message();
+    if (replaced) fs::rename(old, dest, ec);
+    return fail("cannot store " + pkg + ": " + why);
+  }
+  fs::remove_all(old, ec);
 
   added = scanPackage(pkg, nullptr);
   std::lock_guard<std::mutex> l(mu_);
@@ -206,6 +245,7 @@ bool GraphicsStore::upload(const std::string& zip, const std::string& fileName, 
 bool GraphicsStore::removePackage(const std::string& package, std::string& err) {
   if (package.empty() || package[0] == '.' || package.find('/') != std::string::npos)
     return err = "no such package", false;
+  std::lock_guard<std::mutex> ul(uploadMu_);
   fs::path p = fs::path(root_) / package;
   std::error_code ec;
   if (!fs::is_directory(p)) return err = "no such package", false;

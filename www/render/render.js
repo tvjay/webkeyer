@@ -105,16 +105,22 @@ const ops = {
     placeLayer(wrap, c.layer);
     const entry = { wrap, el, audio: c.audio || {}, sounds: new Set(), inPlayed: false };
     layers.set(c.layer, entry);
+    let settled = false;
+    const loading = (async () => el.load({
+      data: c.data,
+      renderType: 'realtime',
+      renderCharacteristics: { resolution: { width: 1920, height: 1080 }, frameRate: c.fps },
+    }))().finally(() => { settled = true; });
     try {
-      const r = await withTimeout(el.load({
-        data: c.data,
-        renderType: 'realtime',
-        renderCharacteristics: { resolution: { width: 1920, height: 1080 }, frameRate: c.fps },
-      }), 15000, 'load');
+      const r = await withTimeout(loading, 15000, 'load');
       return checkPayload(r, 'load');
     } catch (e) {
       if (layers.get(c.layer) === entry) layers.delete(c.layer);
       wrap.remove();
+      // Let the graphic stop its timers; one that is still loading may start some later, so again after that.
+      const dispose = async () => { try { if (typeof el.dispose === 'function') await el.dispose({}); } catch { /* it failed to load anyway */ } };
+      dispose();
+      if (!settled) loading.then(dispose, dispose);
       throw e;
     }
   },

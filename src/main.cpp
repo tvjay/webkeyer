@@ -4,17 +4,22 @@
 // WebKeyer: OGraf (HTML5) graphics rendered off-screen in Chromium (CEF) and played out as SDI
 // key + fill through Blackmagic DeckLink cards, controlled from a web page.
 #include <signal.h>
+#include <strings.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "channel.h"
 #include "devices.h"
@@ -56,12 +61,16 @@ std::vector<std::shared_ptr<Channel>> gRetired;  // removed channels, kept until
 std::atomic<bool> gQuit{false};
 
 bool writeFileAtomic(const std::string& p, const std::string& data) {
-  std::string tmp = p + ".tmp";
-  {
-    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-    if (!f || !f.write(data.data(), (std::streamsize)data.size())) return false;
+  static std::atomic<unsigned> seq{0};
+  std::string tmp = p + ".tmp" + std::to_string(++seq);  // two writers never share a temporary file
+  std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+  f.write(data.data(), (std::streamsize)data.size());
+  f.close();  // flushes: a full disk shows up here, before the good file is replaced
+  if (f.fail() || rename(tmp.c_str(), p.c_str()) != 0) {
+    unlink(tmp.c_str());
+    return false;
   }
-  return rename(tmp.c_str(), p.c_str()) == 0;
+  return true;
 }
 
 void loadConfig(const std::string& path) {
@@ -98,6 +107,8 @@ void loadConfig(const std::string& path) {
 std::string statePath() { return gCfg.stateDir + "/state.json"; }
 
 void saveState() {
+  static std::mutex saveMu;  // saves happen one after the other, so the newest settings are what stays on disk
+  std::lock_guard<std::mutex> sl(saveMu);
   json chans = json::array();
   {
     std::lock_guard<std::mutex> l(gChMu);
@@ -240,14 +251,105 @@ json fillDefaults(const json& schema, json data) {
   return data;
 }
 
+// ---- layer names: a channel's layer can be called by name instead of number ----
+
+std::mutex gNameMu;
+std::map<int, std::map<std::string, int>> gLayerNames;  // channel -> name -> layer number
+
+std::string layerNamesPath() { return gCfg.stateDir + "/layernames.json"; }
+
+void saveLayerNames() {  // caller holds gNameMu
+  json j = json::object();
+  for (auto& [c, m] : gLayerNames) {
+    json o = json::object();
+    for (auto& [n, l] : m) o[n] = l;
+    j[std::to_string(c)] = o;
+  }
+  if (!writeFileAtomic(layerNamesPath(), j.dump(2))) fprintf(stderr, "cannot save %s\n", layerNamesPath().c_str());
+}
+
+void loadLayerNames() {
+  try {
+    json j = json::parse(readFile(layerNamesPath()));
+    std::lock_guard<std::mutex> l(gNameMu);
+    for (auto& [c, o] : j.items())
+      for (auto& [n, v] : o.items())
+        if (v.is_number_integer()) gLayerNames[atoi(c.c_str())][n] = v.get<int>();
+  } catch (...) {
+  }
+}
+
+bool isDigits(const std::string& s) {
+  if (s.empty()) return false;
+  for (unsigned char c : s)
+    if (!isdigit(c)) return false;
+  return true;
+}
+
+bool validLayerName(const std::string& n) {
+  if (n.empty() || n.size() > 32 || isDigits(n) || n == "names") return false;
+  for (unsigned char c : n)
+    if (!(isalnum(c) || c == '_' || c == '-')) return false;
+  return true;
+}
+
+std::string nameOfLayer(int chId, int layer) {
+  std::lock_guard<std::mutex> l(gNameMu);
+  for (auto& [n, num] : gLayerNames[chId])
+    if (num == layer) return n;
+  return "";
+}
+
+bool layerByName(int chId, const std::string& name, int& layer) {
+  std::lock_guard<std::mutex> l(gNameMu);
+  auto& m = gLayerNames[chId];
+  for (auto& [n, num] : m) {
+    if (strcasecmp(n.c_str(), name.c_str()) == 0) { layer = num; return true; }
+  }
+  return false;
+}
+
+// Gives a layer a name (an empty name removes it). A name belongs to one layer: reusing it moves it.
+bool setLayerName(int chId, int layer, const std::string& name, std::string& err) {
+  if (!name.empty() && !validLayerName(name)) {
+    err = "a layer name is 1-32 letters, digits, - or _, not only digits, and not \"names\"";
+    return false;
+  }
+  std::lock_guard<std::mutex> l(gNameMu);
+  auto& m = gLayerNames[chId];
+  for (auto it = m.begin(); it != m.end();) {
+    if (it->second == layer || (!name.empty() && strcasecmp(it->first.c_str(), name.c_str()) == 0)) it = m.erase(it);
+    else ++it;
+  }
+  if (!name.empty()) m[name] = layer;
+  saveLayerNames();
+  return true;
+}
+
+json layerJson(int chId, int layer, const LayerState& st) {
+  json j = st.toJson(layer);
+  std::string n = nameOfLayer(chId, layer);
+  if (!n.empty()) j["layerName"] = n;
+  return j;
+}
+
 HttpResponse layerOp(const std::shared_ptr<Channel>& ch, int layer, const std::string& op, const json& body) {
   LayerState st;
   bool have = ch->layer(layer, st);
   json cmd = {{"layer", layer}};
   json r;
 
+  if (op == "name") {
+    std::string nm = body.value("name", ""), nerr;
+    if (!setLayerName(ch->id(), layer, nm, nerr)) return HttpResponse::error(400, nerr);
+    return HttpResponse::json(json{{"ok", true}, {"layer", layer}, {"layerName", nm}}.dump());
+  }
   if (op == "load") {
     std::string gid = body.value("graphicId", "");
+    if (body.contains("layerName") && body["layerName"].is_string()) {
+      std::string nerr;
+      if (!setLayerName(ch->id(), layer, body["layerName"].get<std::string>(), nerr)) return HttpResponse::error(400, nerr);
+    }
     Graphic g;
     if (!gStore->find(gid, g)) return HttpResponse::error(404, "no such graphic: " + gid);
     json data = fillDefaults(g.manifest.value("schema", json::object()), body.value("data", json::object()));
@@ -285,7 +387,11 @@ HttpResponse layerOp(const std::shared_ptr<Channel>& ch, int layer, const std::s
     ch->setLayer(layer, st);
   } else if (op == "update") {
     if (!have) return HttpResponse::error(409, "nothing loaded on layer " + std::to_string(layer));
-    json data = body.value("data", json::object());
+    // Fields not named in the request keep their current value, so {"data":{"name":"Alex"}} changes one field.
+    json data = st.data.is_object() ? json(st.data) : json::object();
+    json patch = body.value("data", json::object());
+    if (patch.is_object())
+      for (auto& [k, v] : patch.items()) data[k] = v;
     cmd["op"] = "update";
     cmd["data"] = data;
     cmd["skipAnimation"] = body.value("skipAnimation", false);
@@ -293,6 +399,23 @@ HttpResponse layerOp(const std::shared_ptr<Channel>& ch, int layer, const std::s
     if (!r.value("ok", false)) return HttpResponse::json(r.dump(), 409);
     st.data = data;
     ch->setLayer(layer, st);
+    // "play": true brings it in as well, unless it is already on air (play again would be the next step).
+    if (body.value("play", false) && st.state != "playing") return layerOp(ch, layer, "play", json{{"skipAnimation", body.value("skipAnimation", false)}});
+  } else if (op == "on") {
+    // Idempotent "bring on air": optional fields first, then play unless already playing.
+    if (!have) return HttpResponse::error(409, "nothing loaded on layer " + std::to_string(layer));
+    if (body.contains("data") && body["data"].is_object() && !body["data"].empty()) {
+      HttpResponse u = layerOp(ch, layer, "update", json{{"data", body["data"]}, {"skipAnimation", body.value("skipAnimation", false)}});
+      if (u.status != 200) return u;
+    }
+    if (!ch->layer(layer, st)) return HttpResponse::error(409, "layer " + std::to_string(layer) + " vanished");
+    if (st.state == "playing") return HttpResponse::json(json{{"ok", true}, {"layer", layerJson(ch->id(), layer, st)}}.dump());
+    return layerOp(ch, layer, "play", json{{"skipAnimation", body.value("skipAnimation", false)}});
+  } else if (op == "off") {
+    // Idempotent "take off air" (animates out; the graphic stays loaded, so "on" brings it back).
+    if (!have) return HttpResponse::error(409, "nothing loaded on layer " + std::to_string(layer));
+    if (st.state != "playing") return HttpResponse::json(json{{"ok", true}, {"layer", layerJson(ch->id(), layer, st)}}.dump());
+    return layerOp(ch, layer, "stop", json{{"skipAnimation", body.value("skipAnimation", false)}});
   } else if (op == "stop") {
     if (!have) return HttpResponse::error(409, "nothing loaded on layer " + std::to_string(layer));
     cmd["op"] = "stop";
@@ -340,8 +463,52 @@ HttpResponse layerOp(const std::shared_ptr<Channel>& ch, int layer, const std::s
     return HttpResponse::error(404, "unknown action " + op);
   }
   json out = {{"ok", true}, {"result", r.value("result", json(nullptr))}};
-  if (ch->layer(layer, st)) out["layer"] = st.toJson(layer);
+  if (ch->layer(layer, st)) out["layer"] = layerJson(ch->id(), layer, st);
   return HttpResponse::json(out.dump());
+}
+
+// One layer: its state and fields, plus what the loaded graphic offers (field schema, custom actions).
+HttpResponse layerInfo(const std::shared_ptr<Channel>& ch, int layer) {
+  LayerState st;
+  if (!ch->layer(layer, st)) return HttpResponse::error(404, "nothing loaded on layer " + std::to_string(layer));
+  json j = layerJson(ch->id(), layer, st);
+  Graphic g;
+  if (gStore->find(st.graphicId, g)) {
+    json gj = g.toJson();
+    j["schema"] = gj["schema"];
+    j["customActions"] = gj["customActions"];
+  }
+  return HttpResponse::json(j.dump());
+}
+
+// Query string -> request body for GET calls. play, skipAnimation, delta and goto are options; every
+// other parameter is a field of the graphic (or write data.<field> to be explicit). Values are typed by
+// the graphic's schema (number, integer, boolean), everything else stays text.
+json bodyFromQuery(const std::shared_ptr<Channel>& ch, int layer, const HttpRequest& r) {
+  json props = json::object();
+  LayerState st;
+  Graphic g;
+  if (ch->layer(layer, st) && gStore->find(st.graphicId, g)) {
+    json s = g.manifest.value("schema", json::object());
+    if (s.is_object() && s.contains("properties") && s["properties"].is_object()) props = s["properties"];
+  }
+  auto truthy = [](const std::string& v) { return v.empty() || v == "1" || v == "true" || v == "yes" || v == "on"; };
+  json b = json::object(), data = json::object();
+  for (auto& [k, v] : r.query) {
+    if (k == "play" || k == "skipAnimation") { b[k] = truthy(v); continue; }
+    if (k == "delta") { b[k] = atoi(v.c_str()); continue; }
+    if (k == "goto") { b[k] = atoi(v.c_str()); continue; }
+    std::string field = k.rfind("data.", 0) == 0 ? k.substr(5) : k;
+    std::string type = "string";
+    if (props.contains(field) && props[field].is_object() && props[field].contains("type") && props[field]["type"].is_string())
+      type = props[field]["type"].get<std::string>();
+    if (type == "boolean") data[field] = truthy(v);
+    else if (type == "integer") data[field] = (long long)atoll(v.c_str());
+    else if (type == "number") data[field] = atof(v.c_str());
+    else data[field] = v;
+  }
+  if (!data.empty()) b["data"] = data;
+  return b;
 }
 
 json parseBody(const HttpRequest& r) {
@@ -365,7 +532,7 @@ std::vector<std::string> split(const std::string& s, char c) {
   return v;
 }
 
-HttpResponse channelsRoute(const HttpRequest& r) {
+HttpResponse channelsHandler(const HttpRequest& r) {
   reapRetired();
   auto parts = split(r.tail, '/');
   if (parts.empty()) return HttpResponse::error(404, "not found");
@@ -378,10 +545,15 @@ HttpResponse channelsRoute(const HttpRequest& r) {
   if (parts.size() == 1) {
     if (r.method == "GET") return HttpResponse::json(ch->status().dump());
     if (r.method == "DELETE") {
-      std::lock_guard<std::mutex> l(gChMu);
-      if (gChannels.size() <= 1) return HttpResponse::error(409, "the last channel cannot be removed");
-      gChannels.erase(std::remove(gChannels.begin(), gChannels.end(), ch), gChannels.end());
-      gRetired.push_back(ch);
+      {
+        std::lock_guard<std::mutex> l(gChMu);
+        auto it = std::find(gChannels.begin(), gChannels.end(), ch);
+        if (it == gChannels.end()) return HttpResponse::error(404, "no channel " + parts[0]);
+        if (gChannels.size() <= 1) return HttpResponse::error(409, "the last channel cannot be removed");
+        gChannels.erase(it);
+        gRetired.push_back(ch);
+      }
+      // Stopping the outputs takes a moment: not under the lock, which status and health need.
       ChannelSettings s = ch->settings();
       s.outputEnabled = false;
       s.ndi.enabled = false;
@@ -389,6 +561,9 @@ HttpResponse channelsRoute(const HttpRequest& r) {
       std::string err;
       ch->apply(s, err);
       postToUi([ch] { ch->closeBrowser(); });
+      // A new channel may get this number again; it must not inherit the layer names.
+      std::lock_guard<std::mutex> l(gNameMu);
+      if (gLayerNames.erase(ch->id())) saveLayerNames();
     } else return HttpResponse::error(405, "method not allowed");
     saveState();
     return HttpResponse::json("{\"ok\":true}");
@@ -405,11 +580,18 @@ HttpResponse channelsRoute(const HttpRequest& r) {
   }
   if (what == "preview" && r.method == "GET") {
     int w = r.query.count("w") ? atoi(r.query.at("w").c_str()) : 480, ow = 0, oh = 0;
+    // ?since=<X-Frame of the last answer>: an empty answer with X-Unchanged when the picture is still the same.
+    uint64_t since = r.query.count("since") ? strtoull(r.query.at("since").c_str(), nullptr, 10) : 0, frame = 0;
     HttpResponse res;
-    res.body = ch->preview(w, ow, oh);
-    if (res.body.empty()) return HttpResponse::error(503, "no frame yet");
+    res.body = ch->preview(w, ow, oh, since, frame);
     res.contentType = "application/octet-stream";
-    res.headers = "X-Width: " + std::to_string(ow) + "\r\nX-Height: " + std::to_string(oh) + "\r\n";
+    res.headers = "X-Frame: " + std::to_string(frame) + "\r\n";
+    if (since && since == frame) {
+      res.headers += "X-Unchanged: 1\r\n";
+      return res;
+    }
+    if (res.body.empty()) return HttpResponse::error(503, "no frame yet");
+    res.headers += "X-Width: " + std::to_string(ow) + "\r\nX-Height: " + std::to_string(oh) + "\r\n";
     return res;
   }
   if (what == "mirror" && r.method == "GET") {
@@ -422,12 +604,49 @@ HttpResponse channelsRoute(const HttpRequest& r) {
     for (auto& ly : st["layers"]) layerOp(ch, ly.value("layer", 0), "clear", json::object());
     return HttpResponse::json("{\"ok\":true}");
   }
-  if (what == "layers" && parts.size() == 4 && r.method == "POST") {
-    int layer = atoi(parts[2].c_str());
+  if (what == "layers" && r.method == "GET" && parts.size() == 2) {
+    json st = ch->status();
+    json out = json::array();
+    for (auto& ly : st["layers"]) {
+      std::string n = nameOfLayer(id, ly.value("layer", -1));
+      if (!n.empty()) ly["layerName"] = n;
+      out.push_back(ly);
+    }
+    return HttpResponse::json(out.dump());
+  }
+  if (what == "layers" && parts.size() == 3 && parts[2] == "names" && r.method == "GET") {
+    std::lock_guard<std::mutex> l(gNameMu);
+    json o = json::object();
+    for (auto& [n, num] : gLayerNames[id]) o[n] = num;
+    return HttpResponse::json(o.dump());
+  }
+  if (what == "layers" && parts.size() >= 3 && (r.method == "GET" || r.method == "POST")) {
+    // The layer is a number, or a name given with POST .../layers/<n>/name or "layerName" in load.
+    std::string tok = HttpServer::urlDecode(parts[2]);
+    int layer = -1;
+    if (isDigits(tok)) layer = atoi(tok.c_str());
+    else if (!layerByName(id, tok, layer))
+      return HttpResponse::error(404, "no layer named \"" + tok + "\" (name one with POST .../layers/<number>/name {\"name\":\"" + tok + "\"})");
     if (layer < 0 || layer > 99) return HttpResponse::error(400, "layers are numbered 0-99");
-    return layerOp(ch, layer, parts[3], body);
+    if (parts.size() == 3 && r.method == "GET") return layerInfo(ch, layer);
+    if (parts.size() == 4) {
+      // GET works too (Companion, Stream Deck, a browser): the query string carries the fields.
+      if (r.method == "GET" && (parts[3] == "load" || parts[3] == "name")) return HttpResponse::error(405, parts[3] + " needs POST");
+      return layerOp(ch, layer, parts[3], r.method == "GET" ? bodyFromQuery(ch, layer, r) : body);
+    }
   }
   return HttpResponse::error(404, "not found");
+}
+
+// A value of the wrong type in a request ({"delta":"x"}, a list instead of an object, broken UTF-8) is the
+// caller's mistake.
+HttpResponse channelsRoute(const HttpRequest& r) {
+  try {
+    return channelsHandler(r);
+  } catch (const json::exception& e) {
+    fprintf(stderr, "http: %s %s: %s\n", r.method.c_str(), r.path.c_str(), e.what());
+    return HttpResponse::error(400, "a value in the request has the wrong type or is not valid text");
+  }
 }
 
 void setupRoutes(HttpServer& http) {
@@ -632,6 +851,7 @@ int main(int argc, char* argv[]) {
 
   gStore = std::make_unique<GraphicsStore>(gCfg.stateDir + "/graphics");
   gStore->scan();
+  loadLayerNames();
 
   HttpServer http;
   http.setMaxBody((size_t)gCfg.maxUploadMB << 20);
@@ -657,7 +877,7 @@ int main(int argc, char* argv[]) {
   }
 
   // Outputs start once the pages exist; they show transparent (key black) until a graphic plays.
-  std::thread([] {
+  std::thread starter([] {
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     std::vector<std::shared_ptr<Channel>> chans;
     {
@@ -665,17 +885,20 @@ int main(int argc, char* argv[]) {
       chans = gChannels;
     }
     for (auto& c : chans) {
+      if (gQuit) return;
       ChannelSettings s = c->settings();
       std::string err;
       if ((s.outputEnabled || s.ndi.enabled || s.omt.enabled) && !c->apply(s, err)) fprintf(stderr, "channel %d: output not started: %s\n", c->id(), err.c_str());
     }
-  }).detach();
+  });
 
   signal(SIGTERM, onSignal);
   signal(SIGINT, onSignal);
-  std::thread([] {
+  std::thread stopper([&] {
     while (!gQuit) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     fprintf(stderr, "stopping\n");
+    starter.join();
+    http.stop();  // first, so no request can turn an output back on
     std::vector<std::shared_ptr<Channel>> chans;
     {
       std::lock_guard<std::mutex> l(gChMu);
@@ -692,13 +915,26 @@ int main(int argc, char* argv[]) {
     postToUi([chans] {
       for (auto& c : chans) c->closeBrowser();
     });
-    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    {
+      std::lock_guard<std::mutex> l(gChMu);
+      chans.insert(chans.end(), gRetired.begin(), gRetired.end());
+    }
+    // Chromium wants every browser closed before it shuts down; don't wait for ever on one that hangs.
+    auto allClosed = [&] { return std::all_of(chans.begin(), chans.end(), [](auto& c) { return c->browserClosed(); }); };
+    for (int i = 0; i < 100 && !allClosed(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    if (!allClosed()) fprintf(stderr, "a renderer did not close in time\n");
     postToUi([] { CefQuitMessageLoop(); });
-  }).detach();
+  });
 
   fprintf(stderr, "WebKeyer %s on port %d\n", WEBKEYER_VERSION, gCfg.port);
   CefRunMessageLoop();
-  http.stop();
+  gQuit = true;
+  stopper.join();
+  {
+    std::lock_guard<std::mutex> l(gChMu);
+    gChannels.clear();
+    gRetired.clear();
+  }
   CefShutdown();
   return 0;
 }

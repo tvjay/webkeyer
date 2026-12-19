@@ -42,6 +42,7 @@ function toast(msg, bad = false) {
 
 async function api(method, url, body, raw) {
   const opt = { method, headers: {} };
+  if (method === 'GET') opt.signal = AbortSignal.timeout(15000);
   if (body !== undefined) {
     if (raw) opt.body = body;
     else { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
@@ -74,8 +75,18 @@ async function copyOutputUrl() {
 const chan = () => (state.status?.channels || []).find((c) => c.id === state.channel);
 
 // ---------- status ----------
-async function refresh() {
-  if (document.hidden) return;   // catch up on visibilitychange
+// One status request at a time; asking again while one is on its way gets another one right after it.
+let refreshing = null, refreshAgain = false;
+function refresh() {
+  if (document.hidden) return Promise.resolve();   // catch up on visibilitychange
+  if (refreshing) { refreshAgain = true; return refreshing; }
+  refreshing = (async () => {
+    do { refreshAgain = false; await refreshOnce(); } while (refreshAgain);
+  })().finally(() => { refreshing = null; });
+  return refreshing;
+}
+
+async function refreshOnce() {
   try {
     state.status = await api('GET', 'api/status');
   } catch (e) {
@@ -231,7 +242,10 @@ async function delPackage(g) {
   if (!confirm(`Delete "${g.name}" (package ${g.package}) from the library? Graphics already on air keep running.`)) return;
   try {
     await api('DELETE', `api/graphics/${encodeURIComponent(g.package)}`);
-    for (const x of state.graphics) if (x.package === g.package) localStorage.removeItem(`wk.data.${x.id}`);
+    for (const x of state.graphics) if (x.package === g.package) {
+      localStorage.removeItem(`wk.data.${x.id}`);
+      localStorage.removeItem(`wk.sound.${x.id}`);
+    }
     if (state.selected?.package === g.package) select(null);
     toast(`Deleted ${g.name}`);
   } catch (e) {
@@ -487,20 +501,25 @@ function checkerPattern() {
 async function pollPreview() {
   if (document.hidden || state.previewBusy) return;
   state.previewBusy = true;
+  // The server only sends the picture when it differs from the one shown (same keyer, same view).
+  const shown = `${state.channel}/${state.view}`;
+  const since = state.pvShown === shown ? state.pvFrame : 0;
   try {
-    const r = await fetch(`api/channels/${state.channel}/preview?w=640`, { cache: 'no-store' });
+    const r = await fetch(`api/channels/${state.channel}/preview?w=640&since=${since}`, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
     if (!r.ok) throw new Error('no frame');
+    if (r.headers.get('X-Unchanged')) { $('noFrame').hidden = true; return; }
     const w = +r.headers.get('X-Width'), hh = +r.headers.get('X-Height');
     const buf = new Uint8ClampedArray(await r.arrayBuffer());
     if (buf.length !== w * hh * 4) throw new Error('bad frame');
-    if (state.view === 'key') for (let i = 0; i < buf.length; i += 4) { buf[i] = buf[i + 1] = buf[i + 2] = buf[i + 3]; buf[i + 3] = 255; }
-    if (state.view === 'fill') for (let i = 0; i < buf.length; i += 4) {
+    const view = shown.split('/')[1];
+    if (view === 'key') for (let i = 0; i < buf.length; i += 4) { buf[i] = buf[i + 1] = buf[i + 2] = buf[i + 3]; buf[i + 3] = 255; }
+    if (view === 'fill') for (let i = 0; i < buf.length; i += 4) {
       const a = buf[i + 3]; buf[i] = buf[i] * a / 255; buf[i + 1] = buf[i + 1] * a / 255; buf[i + 2] = buf[i + 2] * a / 255; buf[i + 3] = 255;
     }
     if (off.width !== w || off.height !== hh) { off.width = w; off.height = hh; }   // resizing clears and reallocates
     octx.putImageData(new ImageData(buf, w, hh), 0, 0);
     if (pv.width !== w || pv.height !== hh) { pv.width = w; pv.height = hh; checker = null; }
-    if (state.view === 'comp') {
+    if (view === 'comp') {
       checker = checker || checkerPattern();
       pctx.fillStyle = checker;
       pctx.fillRect(0, 0, w, hh);
@@ -508,6 +527,8 @@ async function pollPreview() {
       pctx.fillStyle = '#000'; pctx.fillRect(0, 0, w, hh);
     }
     pctx.drawImage(off, 0, 0);
+    state.pvShown = shown;
+    state.pvFrame = r.headers.get('X-Frame') || 0;
     $('noFrame').hidden = true;
   } catch {
     $('noFrame').hidden = false;
@@ -681,7 +702,7 @@ function init() {
   loadDevices().then(refresh);
   loadGraphics();
   loadSounds();
-  setInterval(refresh, 1000);
+  setInterval(() => { if (!refreshing) refresh(); }, 1000);
   setInterval(pollPreview, 200);
   setInterval(() => { if (!document.hidden) loadGraphics(); }, 15000);
 }

@@ -6,12 +6,14 @@
 #include <atomic>
 #include <functional>
 #include <map>
+#include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
 struct HttpRequest {
-  std::string method, path, body, peer;
+  std::string method, path, body;
   std::map<std::string, std::string> query;
   std::map<std::string, std::string> headers;  // lower-case names
   std::string tail;                             // for prefix routes: the path after the prefix
@@ -58,6 +60,7 @@ class HttpServer {
   void acceptLoop(int fd);
   void serve(int fd, const std::string& peer);
   HttpResponse dispatch(HttpRequest& r);
+  HttpResponse safeDispatch(HttpRequest& r);  // a handler that throws answers 500 instead of ending the program
   struct Prefix {
     std::string method, pre;
     Handler h;
@@ -70,5 +73,7 @@ class HttpServer {
   std::vector<std::thread> acceptThreads_;
   std::atomic<bool> running_{false};
   std::atomic<int> active_{0};
+  std::mutex connMu_;
+  std::set<int> conns_;  // open connections, so stop() can wake the idle ones
   static constexpr int kMaxConnections = 64;
 };

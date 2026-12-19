@@ -46,8 +46,9 @@ struct OutputSettings {
 
 class SdiOutput {
  public:
-  // Copies the newest rendered frame (premultiplied BGRA, width*height*4) into dst.
-  using FrameSource = std::function<void(std::vector<uint8_t>& dst)>;
+  // Copies the newest rendered frame (premultiplied BGRA, width*height*4) into dst and its number into seq.
+  // When seq already is that number dst is left alone and the result is false.
+  using FrameSource = std::function<bool(std::vector<uint8_t>& dst, uint64_t& seq)>;
   // Called once per output frame, so the renderer can draw the next one in step with the output.
   using Tick = std::function<void()>;
 
@@ -87,8 +88,9 @@ class SdiOutput {
   std::vector<int16_t> pcm16_;
   std::vector<std::unique_ptr<Lane>> lanes_;  // [0] = fill (master), [1] = key (dual mode)
   std::vector<uint8_t> latest_;
+  uint64_t latestSeq_ = 0;   // number of the picture in latest_
   std::atomic<int64_t> workUs_{0};  // time to prepare the last output frame(s)
-  mutable std::mutex mu_;
+  mutable std::mutex mu_;   // also guards s_, mode_ and lastError_ against status()
   std::atomic<bool> running_{false};
   int64_t nextFrame_ = 0;
   std::atomic<uint64_t> late_{0}, dropped_{0}, scheduled_{0};
