@@ -7,6 +7,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Net;
@@ -28,7 +29,7 @@ class Result
 class MainForm : Form
 {
     // ---- connection ----
-    TextBox tbUrl, tbUser, tbPass;
+    TextBox tbUrl, tbKey;
     NumericUpDown nudChannel;
     ComboBox cbLayer;      // a layer number or a layer name; may be one that does not exist yet
     Label lblTarget;       // what Load will do with that layer
@@ -85,7 +86,9 @@ class MainForm : Form
         Font = new Font("Segoe UI", 9f);
         boldFont = new Font(Font, FontStyle.Bold);
         iniPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "WebKeyerTester.ini");
+        Theme.Form(this, Theme.Bg);
         BuildUi();
+        Theme.Apply(this);
         LoadIni();
         FormClosing += delegate { SaveIni(); };
         timer.Tick += delegate { Poll(); };
@@ -96,7 +99,7 @@ class MainForm : Form
 
     static Button Btn(string text, int w, EventHandler click)
     {
-        Button b = new Button { Text = text, Width = w, Height = 28, Margin = new Padding(0, 0, 6, 6) };
+        Button b = new DarkButton { Text = text, Width = w, Height = 28, Margin = new Padding(0, 0, 6, 6) };
         b.Click += click;
         return b;
     }
@@ -108,6 +111,8 @@ class MainForm : Form
         help.SetToolTip(b, tip);
         return b;
     }
+
+    static Button Danger(Button b) { ((DarkButton)b).Fore = Theme.Bad; return b; }
 
     static Label Lbl(string text)
     {
@@ -168,12 +173,15 @@ class MainForm : Form
     void BuildUi()
     {
         // Docking works from the last control added to the first, so the one that fills the rest goes in first.
-        Controls.Add(BuildControls());
-        Controls.Add(new Splitter { Dock = DockStyle.Left, Width = 5, MinSize = 300, MinExtra = 560 });
-        Controls.Add(BuildLayerList());
-        Controls.Add(new Splitter { Dock = DockStyle.Bottom, Height = 5, MinSize = 100, MinExtra = 330 });
-        Controls.Add(BuildLog());
-        lblStatus = new Label { Text = "not connected", Dock = DockStyle.Bottom, Height = 24, AutoEllipsis = true, Padding = new Padding(8, 2, 8, 0) };
+        // Like the web page: panels on a darker page, 12 px apart.
+        Panel body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12) };
+        body.Controls.Add(BuildControls());
+        body.Controls.Add(new Splitter { Dock = DockStyle.Left, Width = 12, MinSize = 300, MinExtra = 560, BackColor = Theme.Bg });
+        body.Controls.Add(BuildLayerList());
+        body.Controls.Add(new Splitter { Dock = DockStyle.Bottom, Height = 12, MinSize = 100, MinExtra = 330, BackColor = Theme.Bg });
+        body.Controls.Add(BuildLog());
+        Controls.Add(body);
+        lblStatus = new Label { Text = "not connected", Dock = DockStyle.Bottom, Height = 26, AutoEllipsis = true, Padding = new Padding(14, 5, 8, 0), BackColor = Theme.Panel };
         Controls.Add(lblStatus);
         Controls.Add(BuildConnection());
     }
@@ -181,25 +189,26 @@ class MainForm : Form
     Control BuildConnection()
     {
         tbUrl = new TextBox { Text = "http://localhost:8400" };
-        tbUser = new TextBox();
-        tbPass = new TextBox { UseSystemPasswordChar = true };
+        tbKey = new TextBox { UseSystemPasswordChar = true };
         nudChannel = new NumericUpDown { Minimum = 1, Maximum = 16, Value = 1 };
         nudChannel.ValueChanged += delegate { Poll(); };
-        TableLayoutPanel t = Bar(new int[] { 46, -100, 86, 38, 96, 64, 96, 58, 56, 116, 84 },
+        TableLayoutPanel t = Bar(new int[] { 100, 46, -100, 86, 62, 200, 58, 56, 116, 84 },
+            new Label { Text = "WebKeyer", AutoSize = true, Font = Theme.H1 },
             Lbl("Server"), tbUrl, Btn("Connect", 80, delegate { Connect(); }),
-            Lbl("User"), tbUser, Lbl("Password"), tbPass, Lbl("Channel"), nudChannel,
+            Lbl("API key"), tbKey, Lbl("Channel"), nudChannel,
             Btn("Keyer settings...", 110, delegate { using (KeyerForm f = new KeyerForm(this)) f.ShowDialog(this); Poll(); }),
             Btn("Library...", 78, delegate { using (LibraryForm f = new LibraryForm(this)) f.ShowDialog(this); }));
-        t.Height = 44;
-        t.Padding = new Padding(8, 6, 2, 4);
-        return t;
+        t.Dock = DockStyle.Fill;
+        TopBar top = new TopBar { Dock = DockStyle.Top, Height = 54, Padding = new Padding(14, 10, 8, 6) };
+        top.Controls.Add(t);
+        return top;
     }
 
     Control BuildLayerList()
     {
-        Panel left = new Panel { Dock = DockStyle.Left, Width = 420, Padding = new Padding(8, 4, 4, 4) };
+        Panel left = new PanelBox { Dock = DockStyle.Left, Width = 420, Padding = new Padding(12) };
 
-        lvLayers = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false };
+        lvLayers = new DarkList { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false };
         lvLayers.Columns.Add("Layer", 45);
         lvLayers.Columns.Add("Name", 75);
         lvLayers.Columns.Add("Graphic", 130);
@@ -209,17 +218,17 @@ class MainForm : Form
         lvLayers.Click += delegate { OnLayerSelected(); };   // clicking the selected row reads its fields again
         left.Controls.Add(lvLayers);
 
-        cbAuto = new CheckBox { Text = "Auto-refresh (1 s)", AutoSize = true, Checked = true };
+        cbAuto = new DarkCheck { Text = "Auto-refresh (1 s)", AutoSize = true, Checked = true };
         cbAuto.CheckedChanged += delegate { timer.Enabled = cbAuto.Checked; };
-        cbPreview = new CheckBox { Text = "Live preview", AutoSize = true, Checked = true };
+        cbPreview = new DarkCheck { Text = "Live preview", AutoSize = true, Checked = true };
         FlowLayoutPanel opts = Line(cbAuto, cbPreview);
         opts.Dock = DockStyle.Bottom;
         opts.Padding = new Padding(0, 5, 0, 3);
         left.Controls.Add(opts);
 
-        pbPreview = new PictureBox { Dock = DockStyle.Bottom, Height = 230, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.FromArgb(40, 40, 40) };
+        pbPreview = new PictureBox { Dock = DockStyle.Bottom, Height = 230, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Black };
         left.Controls.Add(pbPreview);
-        left.Controls.Add(new Label { Text = "Layers on this channel", Dock = DockStyle.Top, Font = boldFont, Height = 22 });
+        left.Controls.Add(new Label { Text = "Layers on this channel", Dock = DockStyle.Top, Font = Theme.H2, Height = 28 });
 
         // The preview is 16:9 as wide as the panel, but never takes more than half the height from the list.
         left.Resize += delegate
@@ -240,7 +249,7 @@ class MainForm : Form
     Control BuildControls()
     {
         const int W = 88;   // the action buttons line up in columns
-        Panel right = new Panel { Dock = DockStyle.Fill, Padding = new Padding(4, 4, 8, 4) };
+        Panel right = new PanelBox { Dock = DockStyle.Fill, Padding = new Padding(12) };
         right.Controls.Add(BuildTabs());
 
         TableLayoutPanel t = LabelTable(62);
@@ -260,11 +269,12 @@ class MainForm : Form
         gfx.Margin = new Padding(0, 0, 0, 2);
         AddRow(t, "Graphic", gfx);
 
-        lblTarget = new Label { Dock = DockStyle.Top, Height = 22, AutoEllipsis = true, ForeColor = Color.DimGray, Margin = new Padding(0, 0, 0, 2) };
+        lblTarget = new Label { Dock = DockStyle.Top, Height = 22, AutoEllipsis = true, ForeColor = Theme.Muted, Margin = new Padding(0, 0, 0, 2) };
         AddRow(t, "", lblTarget);
 
         Button take = Btn("Take", W, "Load and bring on air", delegate { DoLoad(true); });
         take.Font = boldFont;
+        ((DarkButton)take).Fill = Theme.Red; ((DarkButton)take).Border = Theme.Red; ((DarkButton)take).Fore = Color.White;
         AddRow(t, "Air", Line(
             Btn("Load", W, "Cue the graphic; nothing goes on air yet", delegate { DoLoad(false); }),
             take,
@@ -282,23 +292,23 @@ class MainForm : Form
             Btn("Forward", W, "Move the layer one place to the front", delegate { DoMove(1); }),
             Btn("Back", W, "Move the layer one place to the back", delegate { DoMove(-1); }),
             Lbl("  "),
-            Btn("Clear layer", W, "Remove the graphic from this layer", delegate { DoSimple("clear"); }),
-            Btn("Clear channel", W + 10, "Remove the graphics from ALL layers on this channel", delegate { DoClearChannel(); })));
+            Danger(Btn("Clear layer", W, "Remove the graphic from this layer", delegate { DoSimple("clear"); })),
+            Danger(Btn("Clear channel", W + 10, "Remove the graphics from ALL layers on this channel", delegate { DoClearChannel(); }))));
 
-        cbSkip = new CheckBox { Text = "Skip animation", AutoSize = true };
-        cbAll = new CheckBox { Text = "Send all fields, not only changed ones", AutoSize = true };
+        cbSkip = new DarkCheck { Text = "Skip animation", AutoSize = true };
+        cbAll = new DarkCheck { Text = "Send all fields, not only changed ones", AutoSize = true };
         AddRow(t, "Options", Line(cbSkip, cbAll));
 
         lblResult = new Label { Dock = DockStyle.Top, Height = 22, AutoEllipsis = true, Margin = new Padding(0) };
         AddRow(t, "Result", lblResult);
         right.Controls.Add(t);
-        right.Controls.Add(new Label { Text = "Layer controls", Dock = DockStyle.Top, Font = boldFont, Height = 22 });
+        right.Controls.Add(new Label { Text = "Layer controls", Dock = DockStyle.Top, Font = Theme.H2, Height = 28 });
         return right;
     }
 
     TabControl BuildTabs()
     {
-        TabControl tabs = new TabControl { Dock = DockStyle.Fill };
+        TabControl tabs = new DarkTabs { Dock = DockStyle.Fill };
         TabPage fields = new TabPage("Fields") { UseVisualStyleBackColor = true };
         TabPage sound = new TabPage("Sound") { UseVisualStyleBackColor = true, Padding = new Padding(8), AutoScroll = true };
         TabPage custom = new TabPage("Custom action") { UseVisualStyleBackColor = true, Padding = new Padding(8), AutoScroll = true };
@@ -321,11 +331,11 @@ class MainForm : Form
             cb.SelectedIndexChanged += delegate { sound.Text = CollectSound().Count > 0 ? "Sound (set)" : "Sound"; };
         }
         nudVolume = new NumericUpDown { Minimum = 0, Maximum = 100, Value = 100, Width = 55 };
-        cbLoop = new CheckBox { Text = "Loop", AutoSize = true };
+        cbLoop = new DarkCheck { Text = "Loop", AutoSize = true };
         TableLayoutPanel s = LabelTable(70);
         AddRow(s, "Sound in", Line(cbSoundIn, Lbl("   Sound out"), cbSoundOut));
         AddRow(s, "Volume %", Line(nudVolume, Lbl("  "), cbLoop));
-        AddRow(s, "", new Label { Text = "Sent with Load and Take.", AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(0) });
+        AddRow(s, "", new Label { Text = "Sent with Load and Take.", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(0) });
         sound.Controls.Add(s);
 
         cbCustom = Drop(260);
@@ -342,8 +352,8 @@ class MainForm : Form
 
     Control BuildLog()
     {
-        Panel bottom = new Panel { Dock = DockStyle.Bottom, Height = 200, Padding = new Padding(8, 2, 8, 0) };
-        tbLog = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 9f), BackColor = Color.White };
+        Panel bottom = new PanelBox { Dock = DockStyle.Bottom, Height = 210, Padding = new Padding(12) };
+        tbLog = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 9f) };
         bottom.Controls.Add(tbLog);
 
         cbMethod = Drop(75);
@@ -355,7 +365,7 @@ class MainForm : Form
         bottom.Controls.Add(Bar(new int[] { 78, 82, -45, 40, -55, 76, 106, 80 },
             Lbl("Raw request"), cbMethod, tbPath, Lbl("Body"), tbBody,
             Btn("Send", 70, delegate { SendRaw(); }),
-            Btn("Copy as curl", 100, "Copies the last request, for the Windows Command Prompt or a Linux/Mac shell (not PowerShell). The password is left out.", delegate { CopyCurl(); }),
+            Btn("Copy as curl", 100, "Copies the last request, for the Windows Command Prompt or a Linux/Mac shell (not PowerShell). The API key is left out.", delegate { CopyCurl(); }),
             Btn("Clear log", 80, delegate { tbLog.Clear(); })));
         return bottom;
     }
@@ -373,7 +383,7 @@ class MainForm : Form
                 if (i < 0) continue;
                 string k = line.Substring(0, i), v = line.Substring(i + 1);
                 if (k == "url") tbUrl.Text = v;
-                else if (k == "user") tbUser.Text = v;
+                else if (k == "apikey") tbKey.Text = v;
                 else if (k == "channel") { int n; if (int.TryParse(v, out n) && n >= 1 && n <= 16) nudChannel.Value = n; }
             }
         }
@@ -382,7 +392,7 @@ class MainForm : Form
 
     void SaveIni()
     {
-        try { File.WriteAllLines(iniPath, new string[] { "url=" + tbUrl.Text, "user=" + tbUser.Text, "channel=" + nudChannel.Value }); }
+        try { File.WriteAllLines(iniPath, new string[] { "url=" + tbUrl.Text, "apikey=" + tbKey.Text, "channel=" + nudChannel.Value }); }
         catch { }
     }
 
@@ -395,7 +405,7 @@ class MainForm : Form
         return u;
     }
 
-    Result Request(string method, string url, byte[] b, string type, string user, string pass)
+    Result Request(string method, string url, byte[] b, string type, string key)
     {
         Result r = new Result();
         try
@@ -404,8 +414,8 @@ class MainForm : Form
             rq.Method = method;
             rq.Timeout = 25000 + (b == null ? 0 : b.Length / 100);   // big uploads get longer: 10 s per MB
             rq.Proxy = null;
-            if (!string.IsNullOrEmpty(user))
-                rq.Headers["Authorization"] = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + pass));
+            if (!string.IsNullOrEmpty(key))
+                rq.Headers["Authorization"] = "Bearer " + key;
             if (method != "GET" && method != "DELETE" || b != null && b.Length > 0)
             {
                 if (b == null) b = new byte[0];
@@ -445,16 +455,16 @@ class MainForm : Form
     void CallData(string method, string path, byte[] data, string type, string file, bool quiet, Action<Result> done)
     {
         string url = BaseUrl() + "/" + path.TrimStart('/');
-        string user = tbUser.Text, pass = tbPass.Text;
+        string key = tbKey.Text.Trim();
         if (!quiet)
         {
             string body = file != null || data == null ? "" : Encoding.UTF8.GetString(data);
-            lastCurl = Curl(method, url, body, file, user);
+            lastCurl = Curl(method, url, body, file, key);
             Log(method + " " + url + (file != null ? "\n<" + file + ", " + data.Length + " bytes>" : body == "" ? "" : "\n" + Pretty(body)));
         }
         ThreadPool.QueueUserWorkItem(delegate
         {
-            Result r = Request(method, url, data, type, user, pass);
+            Result r = Request(method, url, data, type, key);
             if (IsDisposed || !IsHandleCreated) return;
             try
             {
@@ -480,8 +490,8 @@ class MainForm : Form
 
     void SetStatus(Result r)
     {
-        if (r.Error != null) { lblStatus.Text = "no connection: " + r.Error; lblStatus.ForeColor = Color.Firebrick; }
-        else { lblStatus.Text = "connected"; lblStatus.ForeColor = Color.ForestGreen; }
+        if (r.Error != null) { lblStatus.Text = "no connection: " + r.Error; lblStatus.ForeColor = Theme.Bad; }
+        else { lblStatus.Text = "connected"; lblStatus.ForeColor = Theme.Green; }
     }
 
     static string ErrorText(Result r)
@@ -495,7 +505,7 @@ class MainForm : Form
     void ShowResult(string what, Result r)
     {
         lblResult.Text = (r.Ok ? "OK   " : "FAILED   ") + what + (r.Ok ? "" : "   " + ErrorText(r));
-        lblResult.ForeColor = r.Ok ? Color.ForestGreen : Color.Firebrick;
+        lblResult.ForeColor = r.Ok ? Theme.Green : Theme.Bad;
     }
 
     // ================= log =================
@@ -673,7 +683,7 @@ class MainForm : Form
             {
                 ListViewItem it = new ListViewItem(rows[i]);
                 it.Tag = src[i];
-                if (rows[i][3] == "playing") it.BackColor = Color.FromArgb(255, 225, 225);
+                if (rows[i][3] == "playing") it.BackColor = Theme.Playing;
                 lvLayers.Items.Add(it);
             }
         }
@@ -794,7 +804,7 @@ class MainForm : Form
             Bitmap comp = new Bitmap(w, h, PixelFormat.Format32bppRgb);
             using (Graphics g = Graphics.FromImage(comp))
             {
-                using (SolidBrush a = new SolidBrush(Color.FromArgb(200, 200, 200)), b = new SolidBrush(Color.FromArgb(150, 150, 150)))
+                using (SolidBrush a = new SolidBrush(Color.FromArgb(42, 47, 58)), b = new SolidBrush(Color.FromArgb(32, 36, 45)))
                     for (int y = 0; y < h; y += 12)
                         for (int x = 0; x < w; x += 12)
                             g.FillRectangle(((x / 12 + y / 12) % 2 == 0) ? a : b, x, y, 12, 12);
@@ -863,7 +873,7 @@ class MainForm : Form
                     Control c;
                     if (type == "boolean")
                     {
-                        CheckBox cb = new CheckBox { Checked = Str(v).ToLower() == "true", AutoSize = true, Margin = new Padding(2, 6, 2, 2) };
+                        CheckBox cb = new DarkCheck { Checked = Str(v).ToLower() == "true", AutoSize = true, Margin = new Padding(2, 6, 2, 2) };
                         string n1 = name;
                         cb.CheckedChanged += delegate { if (!filling) MarkDirty(n1); };
                         c = cb;
@@ -897,6 +907,7 @@ class MainForm : Form
             }
         }
         FillCustom();
+        Theme.Apply(tblFields);
         tblFields.ResumeLayout();
         dirty.Clear();
     }
@@ -1078,10 +1089,10 @@ class MainForm : Form
         return sb.ToString();
     }
 
-    static string Curl(string method, string url, string body, string file, string user)
+    static string Curl(string method, string url, string body, string file, string key)
     {
         string c = "curl -X " + method + " " + CurlArg(url);
-        if (!string.IsNullOrEmpty(user)) c += " -u " + CurlArg(user);   // curl asks for the password
+        if (!string.IsNullOrEmpty(key)) c += " -H \"Authorization: Bearer YOUR_API_KEY\"";   // the key itself is left out
         if (file != null) c += " --data-binary " + CurlArg("@" + file.Replace('\\', '/'));
         else if (!string.IsNullOrEmpty(body)) c += " -d " + CurlArg(CurlJson(body));
         return c;
@@ -1221,6 +1232,7 @@ class MainForm : Form
             m = main;
             Text = "Library";
             Font = m.Font;
+            Theme.Form(this, Theme.Panel);
             Width = 760; Height = 480; MinimumSize = new Size(600, 320);
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false; MinimizeBox = false;
@@ -1240,12 +1252,13 @@ class MainForm : Form
             t.Controls.Add(res, 0, 2);
             t.SetColumnSpan(res, 2);
             Controls.Add(t);
+            Theme.Apply(this);
             Shown += delegate { Reload(); };
         }
 
         static ListView List(params object[] cols)
         {
-            ListView l = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false };
+            ListView l = new DarkList { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false };
             for (int i = 0; i < cols.Length; i += 2) l.Columns.Add((string)cols[i], (int)cols[i + 1]);
             return l;
         }
@@ -1258,7 +1271,7 @@ class MainForm : Form
                 using (OpenFileDialog d = new OpenFileDialog { Filter = filter, Multiselect = true })
                     if (d.ShowDialog(this) == DialogResult.OK) Upload(upPath, new Queue<string>(d.FileNames));
             }));
-            p.Controls.Add(Btn(del, 110, delegate
+            p.Controls.Add(Danger(Btn(del, 110, delegate
             {
                 if (busy) return;
                 if (list.SelectedItems.Count == 0) { Tell("Select " + what + " in the list first."); return; }
@@ -1266,7 +1279,7 @@ class MainForm : Form
                 if (!Ask("Delete " + what + " \"" + n + "\" from " + m.BaseUrl() + "?\n\nThis cannot be undone.")) return;
                 busy = true;
                 m.Call("DELETE", delPath + Uri.EscapeDataString(n), null, false, delegate (Result r) { busy = false; Done("Deleted " + n, r); Reload(); });
-            }));
+            })));
             return p;
         }
 
@@ -1292,7 +1305,7 @@ class MainForm : Form
         {
             if (IsDisposed) return;
             res.Text = text;
-            res.ForeColor = ok ? Color.ForestGreen : Color.Firebrick;
+            res.ForeColor = ok ? Theme.Green : Theme.Bad;
         }
 
         void Done(string what, Result r) { Show(r.Ok ? what : ErrorText(r), r.Ok); }
@@ -1330,12 +1343,12 @@ class MainForm : Form
         }
 
         readonly MainForm m;
-        readonly TextBox tbLabel, tbNdi, tbOmt;
+        readonly TextBox tbLabel, tbNdi, tbOmt, tbBg;
         readonly CheckBox cbSdi, cbPre, cbNdi, cbOmt;
         readonly ComboBox cbMode, cbKey, cbFill, cbKeyDev;
         readonly NumericUpDown nudLevel;
         readonly Label res;
-        readonly Button apply, add, remove;
+        readonly Button apply, add, remove, pickBg;
         Dictionary<string, object> settings;   // as the server sent them: a PUT replaces everything, so nothing may get lost
         bool live;                             // an SDI, NDI or OMT output is running now
         int channel;
@@ -1344,7 +1357,8 @@ class MainForm : Form
         {
             m = main;
             Font = m.Font;
-            Width = 580; Height = 520;
+            Theme.Form(this, Theme.Panel);
+            Width = 580; Height = 560;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false; MinimizeBox = false; MaximizeBox = false;
@@ -1352,16 +1366,18 @@ class MainForm : Form
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             tbLabel = new TextBox(); tbNdi = new TextBox(); tbOmt = new TextBox();
+            tbBg = new TextBox { Text = "#000000", Width = 90 };
+            pickBg = Btn("Pick...", 70, delegate { PickBackground(); });
             cbMode = Drop(100); cbKey = Drop(100); cbFill = Drop(100); cbKeyDev = Drop(100);
             nudLevel = new NumericUpDown { Minimum = 0, Maximum = 255, Width = 70 };
             cbKey.Items.Add(new Choice { Id = "dual", Label = "Fill and key on two outputs" });
             cbKey.Items.Add(new Choice { Id = "keyer", Label = "Card keyer (external keying)" });
             cbKey.Items.Add(new Choice { Id = "fill", Label = "Fill only" });
-            cbKey.SelectedIndexChanged += delegate { cbKeyDev.Enabled = Id(cbKey) == "dual"; nudLevel.Enabled = Id(cbKey) == "keyer"; };
-            cbSdi = new CheckBox { Text = "SDI output on", AutoSize = true };
-            cbPre = new CheckBox { Text = "Premultiplied fill", AutoSize = true };
-            cbNdi = new CheckBox { Text = "NDI output on", AutoSize = true };
-            cbOmt = new CheckBox { Text = "OMT output on", AutoSize = true };
+            cbKey.SelectedIndexChanged += delegate { cbKeyDev.Enabled = Id(cbKey) == "dual"; nudLevel.Enabled = Id(cbKey) == "keyer"; tbBg.Enabled = pickBg.Enabled = Id(cbKey) == "fill"; };
+            cbSdi = new DarkCheck { Text = "SDI output on", AutoSize = true };
+            cbPre = new DarkCheck { Text = "Premultiplied fill", AutoSize = true };
+            cbNdi = new DarkCheck { Text = "NDI output on", AutoSize = true };
+            cbOmt = new DarkCheck { Text = "OMT output on", AutoSize = true };
             Row(t, "Name", tbLabel);
             Row(t, "", cbSdi);
             Row(t, "Format", cbMode);
@@ -1369,6 +1385,7 @@ class MainForm : Form
             Row(t, "Fill output", cbFill);
             Row(t, "Key output", cbKeyDev);
             Row(t, "Keyer level", nudLevel);
+            Row(t, "Background", Line(tbBg, pickBg));
             Row(t, "", cbPre);
             Row(t, "", cbNdi);
             Row(t, "NDI name", tbNdi);
@@ -1384,6 +1401,8 @@ class MainForm : Form
             b.Controls.Add(add = Btn("Add keyer", 90, delegate { AddKeyer(); }));
             b.Controls.Add(remove = Btn("Remove this keyer", 130, delegate { RemoveKeyer(); }));
             Controls.Add(b);
+            Danger(remove);
+            Theme.Apply(this);
             Shown += delegate { Reload(); };
         }
 
@@ -1410,7 +1429,7 @@ class MainForm : Form
         {
             if (IsDisposed) return;
             res.Text = text;
-            res.ForeColor = ok ? Color.ForestGreen : Color.Firebrick;
+            res.ForeColor = ok ? Theme.Green : Theme.Bad;
         }
 
         void Enable(bool on) { apply.Enabled = remove.Enabled = on && settings != null; add.Enabled = on; }
@@ -1465,6 +1484,7 @@ class MainForm : Form
             Pick(cbKeyDev, Str(Get(o, "keyDevice")));
             cbPre.Checked = True(Get(o, "premultiplied"));
             nudLevel.Value = Get(o, "keyerLevel") == null ? 255 : Math.Max(0, Math.Min(255, Convert.ToInt32(Get(o, "keyerLevel"))));
+            tbBg.Text = Str(Get(o, "background")) == "" ? "#000000" : Str(Get(o, "background"));
             cbSdi.Checked = True(Get(settings, "outputEnabled"));
             cbNdi.Checked = True(Get(ndi, "enabled")); tbNdi.Text = Str(Get(ndi, "name"));
             cbOmt.Checked = True(Get(omt, "enabled")); tbOmt.Text = Str(Get(omt, "name"));
@@ -1481,6 +1501,7 @@ class MainForm : Form
         void Apply()
         {
             if (settings == null) return;
+            if (!System.Text.RegularExpressions.Regex.IsMatch(tbBg.Text.Trim(), "^#[0-9a-fA-F]{6}$")) { Show("Background must be a color like #00b140.", false); return; }
             if (cbSdi.Checked || live)
             {
                 string q = "Apply these settings to keyer " + channel + " on " + m.BaseUrl() + "?\n";
@@ -1493,6 +1514,7 @@ class MainForm : Form
             settings["outputEnabled"] = cbSdi.Checked;
             o["mode"] = Id(cbMode); o["keyMode"] = Id(cbKey); o["fillDevice"] = Id(cbFill); o["keyDevice"] = Id(cbKeyDev);
             o["premultiplied"] = cbPre.Checked; o["keyerLevel"] = (int)nudLevel.Value;
+            o["background"] = tbBg.Text.Trim();
             ndi["enabled"] = cbNdi.Checked; ndi["name"] = tbNdi.Text.Trim();
             omt["enabled"] = cbOmt.Checked; omt["name"] = tbOmt.Text.Trim();
             string body = m.js.Serialize(settings);
@@ -1507,6 +1529,15 @@ class MainForm : Form
                 if (c != null) Fill(c); else Enable(true);
                 Show(r.Ok ? "Applied." : ErrorText(r), r.Ok);
             });
+        }
+
+        void PickBackground()
+        {
+            using (ColorDialog d = new ColorDialog { FullOpen = true })
+            {
+                try { d.Color = ColorTranslator.FromHtml(tbBg.Text.Trim()); } catch { }
+                if (d.ShowDialog(this) == DialogResult.OK) tbBg.Text = "#" + d.Color.R.ToString("x2") + d.Color.G.ToString("x2") + d.Color.B.ToString("x2");
+            }
         }
 
         void AddKeyer()
@@ -1554,5 +1585,287 @@ class MainForm : Form
             path = u.PathAndQuery;
         }
         Call((string)cbMethod.SelectedItem, path, tbBody.Text.Trim(), false, After);
+    }
+}
+
+// ================= theme: the dark look of the WebKeyer control page =================
+
+static class Theme
+{
+    static Color C(int r, int g, int b) { return Color.FromArgb(r, g, b); }
+    public static readonly Color Bg = C(0x0f, 0x11, 0x15), Panel = C(0x17, 0x1a, 0x21), Panel2 = C(0x1e, 0x22, 0x2b),
+        Line = C(0x2a, 0x2f, 0x3a), Text = C(0xe6, 0xe8, 0xec), Muted = C(0x8b, 0x93, 0xa3), Accent = C(0x3e, 0x63, 0xdd),
+        Red = C(0xe5, 0x48, 0x4d), Green = C(0x30, 0xa4, 0x6c), Bad = C(0xff, 0x95, 0x92), Hover = C(0x46, 0x50, 0x6a),
+        Sel = C(0x23, 0x2a, 0x42), Playing = C(0x3a, 0x1f, 0x24);
+    public static readonly Font H1 = new Font("Segoe UI Semibold", 12.5f);
+    public static readonly Font H2 = new Font("Segoe UI Semibold", 10.5f);
+
+    [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int SetWindowTheme(IntPtr h, string app, string idlist);
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int v, int size);
+
+    public static GraphicsPath Round(Rectangle r, int rad)
+    {
+        GraphicsPath p = new GraphicsPath();
+        int d = rad * 2;
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    public static Color Mix(Color a, Color b, double t)   // t = 0: a, 1: b
+    {
+        return Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
+    }
+
+    // Colors, and a dark title bar (Windows 10 1809 and later).
+    public static void Form(Form f, Color back)
+    {
+        f.BackColor = back;
+        f.ForeColor = Text;
+        f.HandleCreated += delegate
+        {
+            int on = 1;
+            try { DwmSetWindowAttribute(f.Handle, 20, ref on, 4); DwmSetWindowAttribute(f.Handle, 19, ref on, 4); } catch { }
+        };
+    }
+
+    static void Hook(Control c, string theme)
+    {
+        EventHandler set = delegate { try { SetWindowTheme(c.Handle, theme, null); } catch { } };
+        if (c.IsHandleCreated) set(c, EventArgs.Empty);
+        c.HandleCreated += set;
+    }
+
+    // Styles the controls that do not follow BackColor/ForeColor on their own.
+    public static void Apply(Control root)
+    {
+        foreach (Control c in root.Controls)
+        {
+            if (c is TextBox)
+            {
+                TextBox t = (TextBox)c;
+                t.BackColor = Panel2; t.ForeColor = Text; t.BorderStyle = BorderStyle.FixedSingle;
+                if (t.Multiline) Hook(t, "DarkMode_Explorer");
+            }
+            else if (c is ComboBox)
+            {
+                c.BackColor = Panel2; c.ForeColor = Text;
+                Hook(c, "DarkMode_CFD");
+            }
+            else if (c is NumericUpDown)
+            {
+                NumericUpDown n = (NumericUpDown)c;
+                n.BackColor = Panel2; n.ForeColor = Text; n.BorderStyle = BorderStyle.FixedSingle;
+                foreach (Control k in n.Controls) if (k.GetType().Name == "UpDownButtons") Hook(k, "DarkMode_Explorer");
+                continue;   // its parts are not ours to restyle
+            }
+            else if (c is TabPage)
+            {
+                TabPage p = (TabPage)c;
+                p.UseVisualStyleBackColor = false; p.BackColor = Panel;
+                if (p.AutoScroll) Hook(p, "DarkMode_Explorer");
+            }
+            else if (c is ListView) Hook(c, "DarkMode_Explorer");
+            else if (c is Panel && ((Panel)c).AutoScroll) Hook(c, "DarkMode_Explorer");
+            Apply(c);
+        }
+    }
+}
+
+// A panel like the page's: a little lighter than the page, thin border, rounded corners.
+class PanelBox : Panel
+{
+    public PanelBox()
+    {
+        BackColor = Theme.Panel;
+        SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer, true);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+        using (GraphicsPath p = Theme.Round(r, 8))
+        using (Pen pen = new Pen(Theme.Line))
+            e.Graphics.DrawPath(pen, p);
+    }
+}
+
+// The bar across the top of the window.
+class TopBar : Panel
+{
+    public TopBar()
+    {
+        BackColor = Theme.Panel;
+        SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer, true);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        using (Pen pen = new Pen(Theme.Line))
+            e.Graphics.DrawLine(pen, 0, Height - 1, Width, Height - 1);
+    }
+}
+
+class DarkButton : Button
+{
+    public Color Fill = Theme.Panel2, Border = Theme.Line, Fore = Theme.Text;
+    bool hot, down;
+
+    public DarkButton()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        FlatStyle = FlatStyle.Flat;
+        UseVisualStyleBackColor = false;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hot = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hot = false; down = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        Color back = Parent != null ? Parent.BackColor : Theme.Panel;
+        g.Clear(back);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Color fill = Fill, border = hot ? (Border == Theme.Line ? Theme.Hover : Theme.Mix(Border, Color.White, .15)) : Border, fore = Fore;
+        if (Focused && Border == Theme.Line) border = Theme.Accent;
+        if (down) fill = Theme.Mix(fill, Color.Black, .2);
+        if (!Enabled) { fill = Theme.Mix(back, fill, .45); border = Theme.Mix(back, border, .45); fore = Theme.Mix(back, fore, .45); }
+        Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+        using (GraphicsPath p = Theme.Round(r, 6))
+        using (SolidBrush b = new SolidBrush(fill))
+        using (Pen pen = new Pen(border))
+        {
+            g.FillPath(b, p);
+            g.DrawPath(pen, p);
+        }
+        TextRenderer.DrawText(g, Text, Font, ClientRectangle, fore,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+}
+
+class DarkCheck : CheckBox
+{
+    public DarkCheck()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        Color back = Parent != null ? Parent.BackColor : Theme.Panel;
+        g.Clear(back);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Rectangle box = new Rectangle(1, (Height - 14) / 2, 14, 14);
+        Color fill = Checked ? Theme.Accent : Theme.Panel2, border = Checked ? Theme.Accent : Theme.Hover, fore = Theme.Text;
+        if (!Enabled) { fill = Theme.Mix(back, fill, .45); border = Theme.Mix(back, border, .45); fore = Theme.Mix(back, fore, .45); }
+        using (GraphicsPath p = Theme.Round(box, 3))
+        using (SolidBrush b = new SolidBrush(fill))
+        using (Pen pen = new Pen(border))
+        {
+            g.FillPath(b, p);
+            g.DrawPath(pen, p);
+        }
+        if (Checked)
+            using (Pen w = new Pen(Color.White, 2f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                g.DrawLines(w, new Point[] { new Point(box.X + 3, box.Y + 7), new Point(box.X + 6, box.Y + 10), new Point(box.X + 11, box.Y + 4) });
+        if (Focused) using (Pen f = new Pen(Theme.Accent)) g.DrawRectangle(f, 0, 0, 16, Height - 1);
+        TextRenderer.DrawText(g, Text, Font, new Rectangle(20, 0, Width - 20, Height), fore,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+    }
+
+    // The built-in measure does not know about the box drawn here, and cuts the text short.
+    public override Size GetPreferredSize(Size proposed)
+    {
+        Size t = TextRenderer.MeasureText(Text, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+        return new Size(22 + t.Width + 4, Math.Max(20, t.Height + 4));
+    }
+
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+}
+
+// Tabs like the page's buttons: outlined, the one in front filled with a blue edge.
+class DarkTabs : TabControl
+{
+    public DarkTabs()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SizeMode = TabSizeMode.Fixed;
+        ItemSize = new Size(116, 28);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.Clear(Theme.Panel);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        for (int i = 0; i < TabCount; i++)
+        {
+            Rectangle r = GetTabRect(i);
+            r = new Rectangle(r.X, r.Y + 1, r.Width - 6, r.Height - 4);
+            bool on = i == SelectedIndex;
+            using (GraphicsPath p = Theme.Round(r, 6))
+            using (SolidBrush b = new SolidBrush(on ? Theme.Panel2 : Theme.Panel))
+            using (Pen pen = new Pen(on ? Theme.Accent : Theme.Line))
+            {
+                g.FillPath(b, p);
+                g.DrawPath(pen, p);
+            }
+            TextRenderer.DrawText(g, TabPages[i].Text, Font, r, Theme.Text,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+    }
+}
+
+// A list drawn in the page's colors.
+class DarkList : ListView
+{
+    public DarkList()
+    {
+        OwnerDraw = true;
+        DoubleBuffered = true;
+        BorderStyle = BorderStyle.None;
+        BackColor = Theme.Panel;
+        ForeColor = Theme.Text;
+    }
+
+    protected override void OnDrawColumnHeader(DrawListViewColumnHeaderEventArgs e)
+    {
+        using (SolidBrush b = new SolidBrush(Theme.Panel)) e.Graphics.FillRectangle(b, e.Bounds);
+        using (Pen p = new Pen(Theme.Line)) e.Graphics.DrawLine(p, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+        TextRenderer.DrawText(e.Graphics, e.Header.Text, Font, new Rectangle(e.Bounds.X + 6, e.Bounds.Y, e.Bounds.Width - 8, e.Bounds.Height), Theme.Muted,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+
+    protected override void OnDrawItem(DrawListViewItemEventArgs e) { }   // the cells are drawn one by one
+
+    protected override void OnDrawSubItem(DrawListViewSubItemEventArgs e)
+    {
+        Rectangle r = e.Bounds;
+        if (e.ColumnIndex == 0) r = new Rectangle(r.X, r.Y, Columns[0].Width, r.Height);   // the first cell may report the whole row
+        bool sel = e.Item.Selected;
+        Color back = sel ? Theme.Sel : (e.Item.BackColor != BackColor ? e.Item.BackColor : BackColor);
+        using (SolidBrush b = new SolidBrush(back)) e.Graphics.FillRectangle(b, r);
+        using (Pen p = new Pen(Theme.Line)) e.Graphics.DrawLine(p, r.Left, r.Bottom - 1, r.Right, r.Bottom - 1);
+        if (sel && e.ColumnIndex == 0)
+            using (SolidBrush a = new SolidBrush(Theme.Accent)) e.Graphics.FillRectangle(a, r.X, r.Y, 3, r.Height);
+        TextRenderer.DrawText(e.Graphics, e.SubItem.Text, Font, new Rectangle(r.X + 6, r.Y, r.Width - 8, r.Height), Theme.Text,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 }

@@ -2,7 +2,7 @@
   "http": {
     "bind": "0.0.0.0",
     "port": 8400,
-    "auth": { "enabled": false, "user": "admin", "password": "" }
+    "auth": { "enabled": false, "apiKey": "", "user": "admin", "password": "" }
   },
   "wwwDir": "/opt/webkeyer/www",
   "stateDir": "/var/lib/webkeyer",

@@ -60,12 +60,13 @@ code { font-family:ui-monospace,Consolas,Menlo,monospace; font-size:.9em; backgr
 .urlrow { display:flex; gap:8px; }
 .urlrow input { flex:1; font-family:ui-monospace,Consolas,monospace; font-size:13px; }
 .savebar { position:fixed; left:0; right:0; bottom:0; z-index:9; background:var(--panel); border-top:1px solid var(--line); padding:10px 20px; }
-.savebar .in { max-width:1200px; margin:0 auto; padding-left:230px; display:flex; gap:10px; align-items:center; }
+.savebar .in { max-width:1200px; margin:0 auto; position:relative; display:flex; gap:10px; align-items:center; justify-content:center; }
 .savebar .msg { color:var(--muted); font-size:13px; }
+.savebar .msg, .savebar .err { position:absolute; right:0; }
 .toast { position:fixed; bottom:70px; left:50%; transform:translateX(-50%); background:var(--panel2); border:1px solid var(--line); padding:8px 14px; border-radius:8px; opacity:0; transition:opacity .2s; pointer-events:none; max-width:80vw; z-index:20; }
 .toast.show { opacity:1; } .toast.bad { border-color:var(--red); color:#ff9592; }
 [hidden] { display:none !important; }
-@media (max-width:820px) { .wrap { display:block; } nav { display:none; } main { padding:18px 14px 120px; } .field { display:block; } .savebar .in { padding-left:0; } }
+@media (max-width:820px) { .wrap { display:block; } nav { display:none; } main { padding:18px 14px 120px; } .field { display:block; } .savebar .msg, .savebar .err { position:static; } }
 </style>
 </head>
 <body>
@@ -86,6 +87,7 @@ code { font-family:ui-monospace,Consolas,Menlo,monospace; font-size:.9em; backgr
   <a href="#browser">Browser source</a>
   <h4>Server</h4>
   <a href="#channels">Channels</a>
+  <a href="#apikey">API key</a>
 </nav>
 <main>
 <form id="form" autocomplete="off">
@@ -104,17 +106,19 @@ code { font-family:ui-monospace,Consolas,Menlo,monospace; font-size:.9em; backgr
     <label class="switch"><input type="checkbox" id="sEnabled"><span>Output on<small>Turns the DeckLink output for this channel on or off.</small></span></label></div>
   <div class="field"><label for="sMode">Video format</label><select id="sMode"></select></div>
   <div class="field"><span class="lbl">Key + fill</span><div>
-    <label class="choice"><input type="radio" name="keyMode" value="dual"> <b>Two outputs</b><small>Key on one SDI, fill on another. Works in any card profile.</small></label>
-    <label class="choice"><input type="radio" name="keyMode" value="keyer"> <b>Card keyer</b><small>DeckLink external keyer. Needs the full-duplex profile.</small></label>
-    <label class="choice"><input type="radio" name="keyMode" value="fill"> <b>Fill only</b><small>No key, graphics over black.</small></label>
+    <label class="choice"><input type="radio" name="keyMode" value="dual"> <b>Two outputs</b><small>Key on one SDI, fill on another. Needs the card in half duplex.</small></label>
+    <label class="choice"><input type="radio" name="keyMode" value="keyer"> <b>Card keyer</b><small>DeckLink external keyer, fill and key from one output. Needs the card in full duplex.</small></label>
+    <label class="choice"><input type="radio" name="keyMode" value="fill"> <b>Fill only</b><small>No key: the graphics are drawn over a background color you choose (black by default).</small></label>
   </div></div>
   <div class="field" id="fillRow"><label for="sFill" id="fillLbl">Fill output</label><select id="sFill"></select></div>
   <div class="field" id="keyRow"><label for="sKey">Key output</label><select id="sKey"></select></div>
+  <div class="field" id="bgRow"><label for="sBg">Background color</label><div class="urlrow" style="align-items:center"><input type="color" id="sBg" value="#000000" style="flex:none;width:56px;height:34px;padding:2px"><output id="sBgOut" style="font-family:ui-monospace,Consolas,monospace;font-size:13px"></output><button type="button" class="btn" id="sBgBlack">Black</button><button type="button" class="btn" id="sBgGreen">Green</button></div><div class="help">What shows behind the graphics, for a fill-only output into a switcher or a monitor.</div></div>
   <div class="field" id="levelRow"><label for="sLevel">Keyer level</label><div><input type="range" id="sLevel" min="0" max="255"> <output id="sLevelOut"></output></div></div>
   <div class="field"><span class="lbl">Alpha</span>
     <label class="switch"><input type="checkbox" id="sPremul"><span>Premultiplied fill<small>Set the switcher's key to "pre-multiplied". Off sends straight fill.</small></span></label></div>
 </div>
 <p class="note" id="sNote"></p>
+<button type="button" class="btn" id="sSwitch" hidden>Switch card profile...</button>
 
 <h2 id="ndi">NDI</h2>
 <p class="lead">One NDI source with alpha (key included). Independent of the SDI output.</p>
@@ -143,6 +147,19 @@ code { font-family:ui-monospace,Consolas,Menlo,monospace; font-size:.9em; backgr
   <button type="button" class="btn" id="sAddCh">Add channel</button>
   <button type="button" class="btn danger" id="sDelCh">Remove this channel</button>
   <span class="help" style="color:var(--muted);font-size:12.5px;align-self:center" id="chInfo"></span>
+</div></div>
+
+<h2 id="apikey">API key</h2>
+<p class="lead">Scripts and tools (the API tester, curl) send this key with each request; a browser is asked for it once. Without a key anyone on the network can use WebKeyer. Saving or removing it takes effect at once, no restart, and does not need <b>Save</b> below.</p>
+<span class="pill" id="keyStat">API key</span>
+<div class="card"><div class="field wide">
+  <div class="urlrow"><input type="password" id="keyIn" autocomplete="new-password" spellcheck="false" placeholder="No key set"><button type="button" class="btn" id="keyShow">Show</button><button type="button" class="btn" id="keyCopy">Copy</button></div>
+  <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">
+    <button type="button" class="btn" id="keyGen">Generate</button>
+    <button type="button" class="btn primary" id="keySave">Save key</button>
+    <button type="button" class="btn danger" id="keyDel">Remove key</button>
+  </div>
+  <div class="help" style="color:var(--muted);font-size:12.5px;margin-top:8px">8 to 128 letters, digits or - _ . ~ &nbsp;·&nbsp; Send it as <code>Authorization: Bearer KEY</code> or <code>X-API-Key: KEY</code>. Requests from the server itself never need it.</div>
 </div></div>
 
 </form>
@@ -205,19 +222,23 @@ const keyModeNow = () => (document.querySelector('input[name=keyMode]:checked') 
 
 function syncForm() {
   const km = keyModeNow(), st = chan()?.settings.output || {};
-  deviceOptions($('sFill'), $('sFill').value || st.fillDevice, km === 'keyer' ? 'keyer' : 'fill');
-  deviceOptions($('sKey'), $('sKey').value || st.keyDevice, 'key');
+  deviceOptions($('sFill'), $('sFill').value || (pickAgain ? '' : st.fillDevice), km === 'keyer' ? 'keyer' : 'fill');
+  deviceOptions($('sKey'), $('sKey').value || (pickAgain ? '' : st.keyDevice), 'key');
   $('fillLbl').textContent = km === 'keyer' ? 'Keyer output' : 'Fill output';
   $('keyRow').hidden = km !== 'dual';
   $('levelRow').hidden = km !== 'keyer';
+  $('bgRow').hidden = km !== 'fill';
+  $('sBgOut').textContent = $('sBg').value;
   $('sLevelOut').textContent = $('sLevel').value;
   const devs = state.devices?.devices || [];
   let note = '';
-  if (km === 'keyer' && !devs.some((d) => d.externalKeying))
-    note = 'No output offers the card keyer in the current profile. On a DeckLink Quad 2 it needs the 4 × full-duplex profile (Blackmagic Desktop Video Setup), which changes every connector on the card. "Two outputs" works in any profile.';
+  const card = cardToSwitch(km);
+  $('sSwitch').hidden = true; // never shown: the profile switch is offered automatically when the mode needs it
+  if (card) note = `${km === 'keyer' ? 'Card keyer' : 'Two outputs'} needs the card in ${duplexName(card.want)}, and it is in ${duplexName(card.now)}. The SDI output cannot start until the card is switched.`;
+  else if (km === 'keyer' && !devs.some((d) => d.externalKeying)) note = 'No DeckLink output here offers the card keyer.';
   if (km === 'dual') {
     const f = devs.find((d) => d.id === $('sFill').value), k = devs.find((d) => d.id === $('sKey').value);
-    if (f && k && f.cardId !== k.cardId) note = 'Key and fill are on different cards: they are only in step if both cards are locked to the same reference.';
+    if (!card && f && k && f.cardId !== k.cardId) note = 'Key and fill are on different cards: they are only in step if both cards are locked to the same reference.';
   }
   $('sNote').textContent = note;
 }
@@ -240,6 +261,7 @@ function renderStatus() {
 
 function fillForm() {
   const c = chan(), s = c.settings;
+  lastKeyMode = s.output.keyMode; pickAgain = false;
   $('sLabel').value = s.label || '';
   $('sMode').replaceChildren(...(state.devices?.modes || []).map((m) => h('option', { value: m.name, selected: m.name === s.output.mode }, m.label)));
   for (const r of document.querySelectorAll('input[name=keyMode]')) r.checked = r.value === s.output.keyMode;
@@ -247,6 +269,7 @@ function fillForm() {
   deviceOptions($('sFill'), s.output.fillDevice, s.output.keyMode === 'keyer' ? 'keyer' : 'fill');
   deviceOptions($('sKey'), s.output.keyDevice, 'key');
   $('sLevel').value = s.output.keyerLevel ?? 255;
+  $('sBg').value = s.output.background || '#000000';
   $('sPremul').checked = s.output.premultiplied !== false;
   $('sEnabled').checked = !!s.outputEnabled;
   $('sNdi').checked = !!s.ndi?.enabled;
@@ -267,18 +290,27 @@ async function refresh() {
     state.status = await api('GET', 'api/status');
     if (!chan()) { state.channel = state.status.channels[0]?.id ?? 1; history.replaceState(null, '', `?channel=${state.channel}`); state.loaded = false; }
     if (!state.loaded) { state.devices = await api('GET', 'api/devices'); fillForm(); state.loaded = true; }
-    renderStatus();
+    renderStatus(); $('saveMsg').textContent = '';
   } catch (e) { $('saveMsg').textContent = `Server: ${e.message}`; }
 }
 
 async function save() {
+  if (switching) return;
+  if ($('sEnabled').checked) {  // with the output off there is nothing to switch for yet
+    await freshDevices();
+    const card = cardToSwitch(keyModeNow());
+    if (card) {
+      if (!await offerSwitch(card, keyModeNow()) && !$('sErr').textContent) $('sErr').textContent = 'Not saved: the card is in the wrong profile for this mode.';
+      return;  // after a switch the outputs have to be chosen again
+    }
+  }
   const body = {
     label: $('sLabel').value.trim(),
     outputEnabled: $('sEnabled').checked,
     ndi: { enabled: $('sNdi').checked, name: $('sNdiName').value.trim() },
     omt: { enabled: $('sOmt').checked, name: $('sOmtName').value.trim() },
     output: { mode: $('sMode').value, keyMode: keyModeNow(), fillDevice: $('sFill').value,
-      keyDevice: keyModeNow() === 'dual' ? $('sKey').value : '', premultiplied: $('sPremul').checked, keyerLevel: +$('sLevel').value },
+      keyDevice: keyModeNow() === 'dual' ? $('sKey').value : '', premultiplied: $('sPremul').checked, keyerLevel: +$('sLevel').value, background: $('sBg').value },
   };
   $('sErr').textContent = ''; $('sApply').disabled = true;
   try {
@@ -291,8 +323,86 @@ async function save() {
 }
 
 $('form').addEventListener('change', syncForm);
+
+// The card keyer needs the card in full duplex, two outputs need it in half duplex (the server refuses anything
+// else). Switching interrupts everything on the card, so it only happens after the person accepts it.
+let lastKeyMode = null, switching = false, pickAgain = false;
+const setKeyMode = (v) => { for (const r of document.querySelectorAll('input[name=keyMode]')) r.checked = r.value === v; lastKeyMode = v; };
+
+// The card that has to be switched for this key mode, or null when the profile is right (or cannot be changed).
+function cardToSwitch(km) {
+  if (km !== 'keyer' && km !== 'dual') return null;
+  const want = km === 'keyer' ? 'full' : 'half', st = chan()?.settings.output || {};
+  const devs = state.devices?.devices || [], can = devs.filter((d) => d.cardSwitchable);
+  const ids = [$('sFill').value || st.fillDevice, km === 'dual' ? $('sKey').value || st.keyDevice : ''];
+  let used = devs.filter((d) => ids.includes(d.id));
+  if (!used.length) used = can.some((d) => d.cardProfile === want) ? [] : can.slice(0, 1);  // nothing chosen yet
+  const d = used.find((x) => x.cardSwitchable && x.cardProfile !== want);
+  return d ? { id: d.cardId, want, now: d.cardProfile, devs: devs.filter((x) => x.cardId === d.cardId) } : null;
+}
+const duplexName = (p) => p === 'mixed' ? 'a mix of full and half duplex' : p === 'full' ? 'full duplex' : 'half duplex';
+
+// Asks, then switches the card. True when the card is in the wanted profile afterwards.
+async function offerSwitch(card, km) {
+  const others = card.devs.filter((d) => (d.busyCapture || d.busyPlayback) && !d.mine).map((d) => `SDI ${d.busyCapture && d.keySdi ? d.keySdi : d.sdi}`);
+  const ok = confirm(`${km === 'keyer' ? 'Card keyer needs the card in full duplex.' : 'Two outputs needs the card in half duplex.'} It is in ${duplexName(card.now)} now.\n\n` +
+    `Switch the card to ${duplexName(card.want)}?\n\n` +
+    '• Every connector on the card changes.\n' +
+    (others.length ? `• In use by another program now, and will be interrupted: ${others.join(', ')}.\n` : '• Any other program using the card is interrupted.\n') +
+    '• SDI outputs of all WebKeyer channels on this card are turned off; choose the outputs again afterwards.\n' +
+    '• WebKeyer may restart: graphics on air are cleared, and NDI and OMT drop out for a few seconds.');
+  if (!ok) return false;
+  const lock = (on) => { switching = on; $('sApply').disabled = on; $('sSwitch').disabled = on; for (const r of document.querySelectorAll('input[name=keyMode]')) r.disabled = on; };
+  lock(true); $('sErr').textContent = '';
+  toast('Switching the card profile, this can take half a minute...');
+  let error = '';
+  try {
+    // Not through api(): a failed switch also says whether the server restarts.
+    const r = await fetch(card.want === 'full' ? 'api/devices/keyer-profile' : 'api/devices/dual-profile',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true, card: card.id }) });
+    const res = await r.json().catch(() => ({}));
+    if (!r.ok || res.ok === false) error = res.error || `${r.status} ${r.statusText}`;
+    if (res.restarting) {  // the server restarts itself so the driver hands back every connector
+      toast('Restarting WebKeyer...');
+      await new Promise((f) => setTimeout(f, 3000));
+      for (let i = 0; i < 30; i++) { try { await api('GET', 'api/status'); break; } catch { await new Promise((f) => setTimeout(f, 1000)); } }
+    }
+  } catch (e) { error = e.message; }
+  try {
+    state.devices = await api('GET', 'api/devices'); state.status = await api('GET', 'api/status');
+    const now = state.devices.devices.find((d) => d.cardId === card.id)?.cardProfile;
+    if (!error && now !== card.want) error = 'The card did not change profile as expected.';
+  } catch (e) { error = error || e.message; }
+  lock(false);
+  if (error) { syncForm(); renderStatus(); $('sErr').textContent = error; toast('The card was not switched', true); return false; }
+  pickAgain = true; $('sFill').value = ''; $('sKey').value = '';  // the connectors are different now
+  syncForm(); renderStatus();
+  toast('Card switched. Choose the outputs and Save.');
+  return true;
+}
+async function freshDevices() { try { state.devices = await api('GET', 'api/devices'); } catch { /* keep the last list */ } }
+
+async function onKeyModeChange() {
+  const km = keyModeNow(), prev = lastKeyMode || chan()?.settings.output.keyMode || 'dual';
+  lastKeyMode = km; $('sErr').textContent = '';
+  await freshDevices();
+  if (switching || keyModeNow() !== km) return;
+  const card = cardToSwitch(km);
+  if (card && !await offerSwitch(card, km)) setKeyMode(prev);
+  syncForm();
+}
+$('sSwitch').addEventListener('click', async () => {
+  const km = keyModeNow();
+  await freshDevices();
+  const card = cardToSwitch(km);
+  if (card) await offerSwitch(card, km); else syncForm();
+});
+for (const r of document.querySelectorAll('input[name=keyMode]')) r.addEventListener('change', onKeyModeChange);
 $('form').addEventListener('submit', (e) => e.preventDefault());
 $('sLevel').addEventListener('input', () => { $('sLevelOut').textContent = $('sLevel').value; });
+$('sBg').addEventListener('input', () => { $('sBgOut').textContent = $('sBg').value; });
+$('sBgBlack').addEventListener('click', () => { $('sBg').value = '#000000'; syncForm(); });
+$('sBgGreen').addEventListener('click', () => { $('sBg').value = '#00b140'; syncForm(); });
 $('sApply').addEventListener('click', save);
 $('copyUrl').addEventListener('click', () => { $('srcUrl').select(); navigator.clipboard?.writeText($('srcUrl').value).then(() => toast('URL copied')); });
 $('sAddCh').addEventListener('click', async () => {
@@ -303,6 +413,41 @@ $('sDelCh').addEventListener('click', async () => {
   if (!c || !confirm(`Remove ${c.label}? Its output stops and its graphics are cleared.`)) return;
   try { await api('DELETE', `api/channels/${c.id}`); location.search = ''; } catch (e) { $('sErr').textContent = e.message; }
 });
+
+// ---- API key (applies at once; separate from the Save button) ----
+let savedKey = '';
+const setKeyCookie = (k) => { document.cookie = 'wk_key=' + encodeURIComponent(k) + '; path=/; SameSite=Strict; max-age=' + (k ? 31536000 : 0); };
+function showKeyState() {
+  $('keyStat').textContent = savedKey ? 'API key required' : 'No API key: open to the network';
+  $('keyStat').className = 'pill ' + (savedKey ? 'ok' : 'bad');
+  $('keyDel').disabled = !savedKey;
+}
+async function loadKey() {
+  try { const a = await api('GET', 'api/auth'); savedKey = a.key || ''; $('keyIn').value = savedKey; showKeyState(); }
+  catch (e) { $('sErr').textContent = e.message; }
+}
+async function putKey(k) {
+  try { await api('PUT', 'api/auth', { apiKey: k }); savedKey = k; setKeyCookie(k); $('keyIn').value = k; showKeyState(); toast(k ? 'API key saved' : 'API key removed'); }
+  catch (e) { toast(e.message, true); }
+}
+$('keyShow').addEventListener('click', () => { const p = $('keyIn').type === 'password'; $('keyIn').type = p ? 'text' : 'password'; $('keyShow').textContent = p ? 'Hide' : 'Show'; });
+$('keyCopy').addEventListener('click', () => { if ($('keyIn').value) navigator.clipboard?.writeText($('keyIn').value).then(() => toast('Key copied')); });
+$('keyGen').addEventListener('click', () => {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  $('keyIn').value = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  $('keyIn').type = 'text'; $('keyShow').textContent = 'Hide';
+  toast('New key made. Press Save key to use it.');
+});
+$('keySave').addEventListener('click', () => {
+  const k = $('keyIn').value.trim();
+  if (!k) { toast('Type or generate a key first', true); return; }
+  if (k === savedKey) { toast('That key is already saved'); return; }
+  const msg = savedKey ? 'Replace the API key? Programs using the old key stop working until they get the new one.'
+    : 'Require this API key? Anyone without it, on other computers, is locked out. This browser stays signed in.';
+  if (confirm(msg)) putKey(k);
+});
+$('keyDel').addEventListener('click', () => { if (savedKey && confirm('Remove the API key? WebKeyer will be open to everyone on the network.')) putKey(''); });
+loadKey();
 refresh();
 setInterval(refresh, 2000);
 </script>

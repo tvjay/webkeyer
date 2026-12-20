@@ -43,8 +43,21 @@ const VideoMode* findVideoMode(const std::string& name) {
 
 json OutputSettings::toJson() const {
   return {{"mode", mode}, {"keyMode", keyMode}, {"fillDevice", fillDevice}, {"keyDevice", keyDevice},
-          {"premultiplied", premultiplied}, {"keyerLevel", keyerLevel}};
+          {"premultiplied", premultiplied}, {"keyerLevel", keyerLevel}, {"background", background}};
 }
+
+namespace {
+// "#rrggbb" (any case) -> r, g, b; false for anything else.
+bool parseHexColor(const std::string& s, int& r, int& g, int& b) {
+  if (s.size() != 7 || s[0] != '#') return false;
+  for (size_t i = 1; i < 7; ++i)
+    if (!isxdigit((unsigned char)s[i])) return false;
+  r = (int)strtol(s.substr(1, 2).c_str(), nullptr, 16);
+  g = (int)strtol(s.substr(3, 2).c_str(), nullptr, 16);
+  b = (int)strtol(s.substr(5, 2).c_str(), nullptr, 16);
+  return true;
+}
+}  // namespace
 
 OutputSettings OutputSettings::fromJson(const json& j) {
   OutputSettings s;
@@ -55,6 +68,13 @@ OutputSettings OutputSettings::fromJson(const json& j) {
   s.keyDevice = j.value("keyDevice", "");
   s.premultiplied = j.value("premultiplied", true);
   s.keyerLevel = std::max(0, std::min(255, j.value("keyerLevel", 255)));
+  int r, g, b;
+  std::string bg = j.contains("background") && j["background"].is_string() ? j["background"].get<std::string>() : s.background;
+  if (parseHexColor(bg, r, g, b)) {
+    char hex[8];
+    snprintf(hex, sizeof hex, "#%02x%02x%02x", r, g, b);  // stored in one spelling
+    s.background = hex;
+  }
   return s;
 }
 
@@ -140,7 +160,9 @@ inline void unpremul(const uint8_t* s, int& b, int& g, int& r) {
 // Writes rows [y0, y1) of one output picture straight from the rendered frame (premultiplied BGRA).
 //   key:      alpha as a grey picture.  fill: the picture, optionally un-premultiplied.
 //   yuv:      8-bit UYVY 4:2:2, BT.709 video levels; else BGRA (the card converts).
-void renderRows(const uint8_t* src, uint8_t* dst, int w, int y0, int y1, bool key, bool yuv, bool straight) {
+// bg (fill only, else null): 3 x 256 bytes, the background color (B, G, R) scaled by how see-through each alpha is;
+// the fill is then the picture over that color instead of over black.
+void renderRows(const uint8_t* src, uint8_t* dst, int w, int y0, int y1, bool key, bool yuv, bool straight, const uint8_t* bg) {
   for (int y = y0; y < y1; ++y) {
     const uint8_t* p = src + (size_t)y * w * 4;
     if (!yuv) {
@@ -148,6 +170,15 @@ void renderRows(const uint8_t* src, uint8_t* dst, int w, int y0, int y1, bool ke
       if (key) {
         uint32_t* k = (uint32_t*)o;
         for (int x = 0; x < w; ++x) k[x] = 0xFF000000u | ((uint32_t)p[x * 4 + 3] * 0x010101u);
+      } else if (bg) {
+        const uint8_t *tb = bg, *tg = bg + 256, *tr = bg + 512;
+        for (int x = 0; x < w; ++x, p += 4, o += 4) {
+          int inv = 255 - p[3];
+          o[0] = (uint8_t)std::min(255, p[0] + tb[inv]);
+          o[1] = (uint8_t)std::min(255, p[1] + tg[inv]);
+          o[2] = (uint8_t)std::min(255, p[2] + tr[inv]);
+          o[3] = 255;
+        }
       } else if (!straight) {
         memcpy(o, p, (size_t)w * 4);
       } else {
@@ -168,7 +199,13 @@ void renderRows(const uint8_t* src, uint8_t* dst, int w, int y0, int y1, bool ke
     }
     for (int x = 0; x < w; x += 2, p += 8, o += 4) {
       int b0 = p[0], g0 = p[1], r0 = p[2], b1 = p[4], g1 = p[5], r1 = p[6];
-      if (straight) unpremul(p, b0, g0, r0), unpremul(p + 4, b1, g1, r1);
+      if (bg) {
+        int i0 = 255 - p[3], i1 = 255 - p[7];
+        b0 = std::min(255, b0 + bg[i0]), g0 = std::min(255, g0 + bg[256 + i0]), r0 = std::min(255, r0 + bg[512 + i0]);
+        b1 = std::min(255, b1 + bg[i1]), g1 = std::min(255, g1 + bg[256 + i1]), r1 = std::min(255, r1 + bg[512 + i1]);
+      } else if (straight) {
+        unpremul(p, b0, g0, r0), unpremul(p + 4, b1, g1, r1);
+      }
       int r = (r0 + r1) >> 1, g = (g0 + g1) >> 1, b = (b0 + b1) >> 1;
       o[0] = (uint8_t)(((-26 * r - 87 * g + 113 * b + 128) >> 8) + 128);
       o[1] = (uint8_t)(((47 * r0 + 157 * g0 + 16 * b0 + 128) >> 8) + 16);
@@ -244,6 +281,12 @@ bool SdiOutput::start(const OutputSettings& s, FrameSource src, Tick tick, std::
     if (s.keyDevice == s.fillDevice) return err = "fill and key must be different outputs", false;
   } else if (s.keyMode != "keyer" && s.keyMode != "fill") {
     return err = "unknown key mode " + s.keyMode, false;
+  }
+  err = cardProfileProblem(s.keyMode, s.fillDevice, s.keyDevice);
+  if (!err.empty()) {
+    std::lock_guard<std::mutex> l(mu_);
+    lastError_ = err;
+    return false;
   }
   src_ = std::move(src);
   tick_ = std::move(tick);
@@ -410,13 +453,25 @@ void SdiOutput::scheduleNext() {
   }
   const int stripes = 4, w = mode_->width, h = mode_->height;
   if (!pool_) pool_ = std::make_unique<StripePool>(4);
+  // Fill only with a background color: the fill is the picture over that color (not over black).
+  uint8_t bgTab[768];
+  const uint8_t* bgp = nullptr;
+  int bgR = 0, bgG = 0, bgB = 0;
+  if (s_.keyMode == "fill" && parseHexColor(s_.background, bgR, bgG, bgB) && (bgR || bgG || bgB)) {
+    for (int inv = 0; inv < 256; ++inv) {
+      bgTab[inv] = (uint8_t)((bgB * inv + 127) / 255);
+      bgTab[256 + inv] = (uint8_t)((bgG * inv + 127) / 255);
+      bgTab[512 + inv] = (uint8_t)((bgR * inv + 127) / 255);
+    }
+    bgp = bgTab;
+  }
   std::vector<std::function<void()>> jobs;
   for (size_t i = 0; i < lanes_.size(); ++i) {
     if (!dst[i]) continue;
     bool key = lanes_[i]->role == "key", yuv = lanes_[i]->yuv, straight = !s_.premultiplied && !key;
     for (int s = 0; s < stripes; ++s) {
       int y0 = h * s / stripes, y1 = h * (s + 1) / stripes;
-      jobs.emplace_back([=, this] { renderRows(latest_.data(), dst[i], w, y0, y1, key, yuv, straight); });
+      jobs.emplace_back([=, this] { renderRows(latest_.data(), dst[i], w, y0, y1, key, yuv, straight, key ? nullptr : bgp); });
     }
   }
   pool_->run(jobs);

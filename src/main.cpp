@@ -5,6 +5,7 @@
 // key + fill through Blackmagic DeckLink cards, controlled from a web page.
 #include <signal.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -44,7 +46,7 @@ struct Config {
   std::string bind = "0.0.0.0";
   int port = 8400;
   bool authEnabled = false;
-  std::string authUser = "admin", authPassword;
+  std::string authUser = "admin", authPassword, authApiKey;
   std::string wwwDir = "/opt/webkeyer/www";
   std::string stateDir = "/var/lib/webkeyer";
   int maxChannels = 4;
@@ -56,6 +58,10 @@ struct Config {
 Config gCfg;
 std::unique_ptr<GraphicsStore> gStore;
 std::mutex gChMu;
+// Held by a card profile switch; shared by everything that starts or stops an output.
+std::shared_mutex gSwitchMu;
+std::atomic<bool> gRestarting{false};
+const char* kSwitchBusy = "outputs or the card profile are being changed right now; try again in a moment";
 std::vector<std::shared_ptr<Channel>> gChannels;
 std::vector<std::shared_ptr<Channel>> gRetired;  // removed channels, kept until their browser is gone
 std::atomic<bool> gQuit{false};
@@ -89,6 +95,7 @@ void loadConfig(const std::string& path) {
         gCfg.authEnabled = h["auth"].value("enabled", false);
         gCfg.authUser = h["auth"].value("user", gCfg.authUser);
         gCfg.authPassword = h["auth"].value("password", "");
+        gCfg.authApiKey = h["auth"].value("apiKey", "");
       }
     }
     gCfg.wwwDir = j.value("wwwDir", gCfg.wwwDir);
@@ -559,6 +566,8 @@ HttpResponse channelsHandler(const HttpRequest& r) {
   if (parts.size() == 1) {
     if (r.method == "GET") return HttpResponse::json(ch->status().dump());
     if (r.method == "DELETE") {
+      std::shared_lock<std::shared_mutex> sw(gSwitchMu, std::try_to_lock);
+      if (!sw.owns_lock() || gRestarting) return HttpResponse::error(409, kSwitchBusy);
       {
         std::lock_guard<std::mutex> l(gChMu);
         auto it = std::find(gChannels.begin(), gChannels.end(), ch);
@@ -584,6 +593,8 @@ HttpResponse channelsHandler(const HttpRequest& r) {
   }
   const std::string& what = parts[1];
   if (what == "settings" && r.method == "PUT") {
+    std::shared_lock<std::shared_mutex> sw(gSwitchMu, std::try_to_lock);
+    if (!sw.owns_lock() || gRestarting) return HttpResponse::error(409, kSwitchBusy);
     ChannelSettings s = ChannelSettings::fromJson(body);
     std::string err;
     bool ok = ch->apply(s, err);
@@ -663,9 +674,111 @@ HttpResponse channelsRoute(const HttpRequest& r) {
   }
 }
 
+// ---- API key managed from the settings page; kept in the state folder, applied without a restart ----
+
+std::string apiKeyPath() { return gCfg.stateDir + "/auth.json"; }
+
+std::string loadApiKeyFile() {
+  try {
+    return json::parse(readFile(apiKeyPath())).value("apiKey", "");
+  } catch (...) {
+    return "";
+  }
+}
+
+bool validApiKey(const std::string& k) {  // letters, digits and - _ . ~ only, so it is safe in a header and a cookie
+  if (k.size() < 8 || k.size() > 128) return false;
+  for (unsigned char c : k)
+    if (!(isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')) return false;
+  return true;
+}
+
 void setupRoutes(HttpServer& http) {
+  http.route("GET", "/api/auth", [&http](const HttpRequest&) {
+    std::string k = http.apiKey();
+    return HttpResponse::json(json{{"keySet", !k.empty()}, {"key", k}}.dump());
+  });
+  http.route("PUT", "/api/auth", [&http](const HttpRequest& r) {
+    std::string k;
+    try {
+      k = json::parse(r.body).value("apiKey", "");
+    } catch (...) {
+      return HttpResponse::error(400, "expected JSON like {\"apiKey\":\"...\"}");
+    }
+    if (!k.empty() && !validApiKey(k)) return HttpResponse::error(400, "the key needs 8 to 128 letters, digits or - _ . ~");
+    if (!writeFileAtomic(apiKeyPath(), json{{"apiKey", k}}.dump())) return HttpResponse::error(500, "cannot save the key");
+    chmod(apiKeyPath().c_str(), 0600);
+    http.setApiKey(k);
+    return HttpResponse::json(json{{"ok", true}, {"keySet", !k.empty()}}.dump());
+  });
   http.route("GET", "/api/health", [](const HttpRequest&) { return HttpResponse::json(healthJson().dump()); });
   http.route("GET", "/api/devices", [](const HttpRequest&) { return HttpResponse::json(devicesJson().dump()); });
+  // Switches a card to the full-duplex keying profile (card keyer) or the half-duplex one (two outputs), only with
+  // {"confirm":true}: every connector on the card changes and whatever uses it is interrupted. The SDI outputs on
+  // the card are turned off first; they come back when the switch fails.
+  auto switchProfile = [](const HttpRequest& r, bool full) -> HttpResponse {
+    json body = parseBody(r);
+    if (!body.is_object()) return HttpResponse::error(400, "body is not valid JSON");
+    if (!body.contains("confirm") || body["confirm"] != json(true))
+      return HttpResponse::error(400, "switching the card profile interrupts everything that uses the card; send {\"confirm\":true} to go ahead");
+    std::unique_lock<std::shared_mutex> sw(gSwitchMu, std::try_to_lock);
+    if (!sw.owns_lock() || gRestarting) return HttpResponse::error(409, kSwitchBusy);
+
+    std::string card = body.contains("card") && body["card"].is_string() ? body["card"].get<std::string>() : "";
+    const json devs = listDeckLinkDevices();
+    if (card.empty()) {
+      for (auto& d : devs) {
+        if (!d.value("cardSwitchable", false) || d.value("cardId", "") == card) continue;
+        if (!card.empty()) return HttpResponse::error(400, "there is more than one card: name one with \"card\" (cardId in /api/devices)");
+        card = d.value("cardId", "");
+      }
+      if (card.empty()) return HttpResponse::error(409, "no DeckLink card here has a choice of profiles");
+    }
+    auto onCard = [&](const std::string& dev) {
+      for (auto& d : devs)
+        if (d.value("id", "") == dev || std::to_string(d.value("index", 0)) == dev) return d.value("cardId", "") == card;
+      return false;
+    };
+    bool already = false;
+    for (auto& d : devs) already = already || (d.value("cardId", "") == card && d.value("cardProfile", "") == (full ? "full" : "half"));
+    std::string err;
+    bool ok = true, restart = false;
+    if (!already) {
+      std::vector<std::shared_ptr<Channel>> chans;
+      {
+        std::lock_guard<std::mutex> l(gChMu);
+        chans = gChannels;
+      }
+      std::vector<std::pair<std::shared_ptr<Channel>, ChannelSettings>> stopped;
+      for (auto& c : chans) {
+        ChannelSettings s = c->settings();
+        if (!s.outputEnabled || !(onCard(s.output.fillDevice) || (s.output.keyMode == "dual" && onCard(s.output.keyDevice)))) continue;
+        stopped.push_back({c, s});
+        s.outputEnabled = false;
+        std::string e;
+        c->apply(s, e);
+      }
+      ok = switchCardProfile(card, full, err, restart);
+      fprintf(stderr, "card %s: switch to %s duplex: %s\n", card.c_str(), full ? "full" : "half", ok ? "done" : err.c_str());
+      if (!ok)
+        for (auto& [c, s] : stopped) {  // as it was; after a restart the outputs start from the saved settings
+          std::string e;
+          if (!c->apply(s, e)) fprintf(stderr, "channel %d: output not started: %s\n", c->id(), e.c_str());
+        }
+      saveState();
+    }
+    json out = devicesJson();
+    out["ok"] = ok;
+    out["restarting"] = restart;
+    if (!ok) out["error"] = err;
+    if (restart) {  // the service manager starts us again
+      gRestarting = true;
+      std::thread([] { std::this_thread::sleep_for(std::chrono::milliseconds(800)); _exit(1); }).detach();
+    }
+    return HttpResponse::json(out.dump(), ok ? 200 : 409);
+  };
+  http.route("POST", "/api/devices/keyer-profile", [switchProfile](const HttpRequest& r) { return switchProfile(r, true); });
+  http.route("POST", "/api/devices/dual-profile", [switchProfile](const HttpRequest& r) { return switchProfile(r, false); });
   http.route("GET", "/api/status", [](const HttpRequest&) {
     reapRetired();
     json chans = json::array();
@@ -887,6 +1000,8 @@ int main(int argc, char* argv[]) {
   HttpServer http;
   http.setMaxBody((size_t)gCfg.maxUploadMB << 20);
   if (gCfg.authEnabled && !gCfg.authPassword.empty()) http.setAuth(gCfg.authUser, gCfg.authPassword);
+  if (gCfg.authEnabled && !gCfg.authApiKey.empty()) http.setApiKey(gCfg.authApiKey);
+  { std::string k = loadApiKeyFile(); if (!k.empty()) http.setApiKey(k); }  // the one set on the settings page wins
   setupRoutes(http);
   if (!http.listenTcp(gCfg.bind, gCfg.port)) return 1;
 
@@ -917,6 +1032,7 @@ int main(int argc, char* argv[]) {
     }
     for (auto& c : chans) {
       if (gQuit) return;
+      std::shared_lock<std::shared_mutex> sw(gSwitchMu);
       ChannelSettings s = c->settings();
       std::string err;
       if ((s.outputEnabled || s.ndi.enabled || s.omt.enabled) && !c->apply(s, err)) fprintf(stderr, "channel %d: output not started: %s\n", c->id(), err.c_str());

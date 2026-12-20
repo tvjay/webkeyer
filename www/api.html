@@ -95,7 +95,7 @@ th { color:var(--muted); font-weight:500; font-size:12px; text-transform:upperca
 
 <h2 id="overview">Overview</h2>
 <p class="lead">WebKeyer has a plain HTTP API. Everything the control page does, your own software can do: load a graphic, change its text, bring it on air, take it off. Requests and answers are JSON.</p>
-<p>The base URL is the same server that shows this page: <code class="base">http://your-server:8400</code>. There is no API key. If basic auth is turned on in <code>/etc/webkeyer/config.json</code>, send the same user name and password with each request (<code>curl -u user:pass</code>).</p>
+<p>The base URL is the same server that shows this page: <code class="base">http://your-server:8400</code>. The API key is set on the <a href="settings.html#apikey">settings page</a> (or as <code>http.auth.apiKey</code> in <code>/etc/webkeyer/config.json</code>). Once one is set, send it with each request: <code>curl -H "Authorization: Bearer YOUR_API_KEY"</code> or <code>-H "X-API-Key: YOUR_API_KEY"</code>. Basic auth (<code>curl -u user:pass</code>) also works if a password is set; that is what browsers use for the pages.</p>
 <ul>
   <li>Bodies are JSON. Send <code>Content-Type: application/json</code> (the server also accepts a bare body).</li>
   <li>Successful answers carry <code>"ok": true</code>. Errors carry an <code>error</code> message and an HTTP status (see <a href="#errors">Errors</a>).</li>
@@ -190,7 +190,11 @@ curl $BASE/api/channels/1/layers/lowerthird/on?headline=Alex%20Morgan</code></pr
 <details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/status</span><span class="d">everything</span></summary><div class="body">
 <p>The app name and version, server host name, <code>maxChannels</code>, <code>maxUploadMB</code>, and every channel with its settings, output status and layers. It also carries diagnostics the control page does not show: <code>output.frames</code>, <code>late</code>, <code>dropped</code>, <code>frameWorkUs</code> (time to prepare an output frame), <code>resyncs</code>, <code>pixelFormat</code> and <code>paints</code> (frames Chromium has drawn).</p></div></details>
 <details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/devices</span><span class="d">DeckLink inputs and outputs</span></summary><div class="body">
-<p>The DeckLink outputs and connectors, whether another program is using them, and the video formats on offer. Use it to find the <code>fillDevice</code> and <code>keyDevice</code> values for channel settings.</p></div></details>
+<p>The DeckLink outputs and connectors, whether another program is using them, and the video formats on offer. Use it to find the <code>fillDevice</code> and <code>keyDevice</code> values for channel settings. <code>cardProfile</code> is <code>full</code>, <code>half</code> or <code>mixed</code>; <code>cardSwitchable</code> says whether the card can be switched.</p></div></details>
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/devices/keyer-profile</span><span class="d">full duplex, for the card keyer</span></summary><div class="body">
+<p>Switches the DeckLink card to full duplex. <code>POST /api/devices/dual-profile</code> switches it to half duplex, for two outputs. Outputs do not start in the wrong profile.</p>
+<p>This changes every connector and interrupts every program that uses the card, so it needs <code>"confirm":true</code>. SDI outputs on the card are turned off. With several cards, add <code>"card"</code> (the <code>cardId</code> from <code>/api/devices</code>). The call can take half a minute; <code>"restarting":true</code> in the answer means WebKeyer restarts and graphics must be loaded again.</p>
+<pre><code>curl -X POST -d '{"confirm":true}' $BASE/api/devices/keyer-profile</code></pre></div></details>
 
 <h2 id="r-graphics">Graphics</h2>
 <details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/graphics</span><span class="d">the library</span></summary><div class="body">
@@ -226,10 +230,11 @@ curl $BASE/api/channels/1/layers/lowerthird/on?headline=Alex%20Morgan</code></pr
 <tr><td><code>ndi</code></td><td><code>{enabled, name}</code> NDI source with alpha.</td></tr>
 <tr><td><code>omt</code></td><td><code>{enabled, name}</code> OMT source with alpha.</td></tr>
 <tr><td><code>output.mode</code></td><td>Output mode.</td></tr>
-<tr><td><code>output.keyMode</code></td><td><code>dual</code> (fill and key on two SDI outputs), <code>keyer</code> (the card's internal keyer) or <code>fill</code> (fill only).</td></tr>
+<tr><td><code>output.keyMode</code></td><td><code>dual</code> (fill and key on two SDI outputs, card in half duplex), <code>keyer</code> (the card's own external keyer, card in full duplex) or <code>fill</code> (fill only).</td></tr>
 <tr><td><code>output.fillDevice</code>, <code>keyDevice</code></td><td>DeckLink outputs from <code>/api/devices</code>.</td></tr>
 <tr><td><code>output.premultiplied</code></td><td>Send premultiplied alpha.</td></tr>
 <tr><td><code>output.keyerLevel</code></td><td>Keyer opacity when <code>keyMode</code> is <code>keyer</code>.</td></tr>
+<tr><td><code>output.background</code></td><td>Color behind the graphics when <code>keyMode</code> is <code>fill</code>, as <code>#rrggbb</code> (default <code>#000000</code>).</td></tr>
 </table>
 <p>Answers <code>{"ok":true,"channel":{...}}</code>, or <code>ok:false</code> with an <code>error</code> and status 409 if the hardware refused (for example an output that another program holds).</p></div></details>
 <details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/clear</span><span class="d">clear every layer</span></summary><div class="body"></div></details>

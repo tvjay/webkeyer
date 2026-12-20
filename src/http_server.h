@@ -48,6 +48,10 @@ class HttpServer {
   // Prefix route: "/graphics/" matches "/graphics/a/b.js" with req.tail = "a/b.js". Longest prefix wins.
   void prefix(const std::string& method, const std::string& pre, Handler h) { prefixes_.push_back({method, pre, std::move(h)}); }
   void setAuth(const std::string& user, const std::string& password) { authUser_ = user, authPass_ = password; }
+  // An API key is accepted as "Authorization: Bearer <key>" or "X-API-Key: <key>", for scripts and tools.
+  // Changeable while running (the settings page does it). A browser can keep it in the "wk_key" cookie.
+  void setApiKey(const std::string& key) { std::lock_guard<std::mutex> l(keyMu_); apiKey_ = key; }
+  std::string apiKey() const { std::lock_guard<std::mutex> l(keyMu_); return apiKey_; }
   void setMaxBody(size_t n) { maxBody_ = n; }
 
   bool listenTcp(const std::string& bind, int port);  // false if it can't be bound
@@ -67,7 +71,8 @@ class HttpServer {
   };
   std::map<std::string, Handler> routes_;
   std::vector<Prefix> prefixes_;
-  std::string authUser_, authPass_;
+  std::string authUser_, authPass_, apiKey_;
+  mutable std::mutex keyMu_;
   size_t maxBody_ = 1 << 20;
   std::vector<int> listenFds_;
   std::vector<std::thread> acceptThreads_;

@@ -4,7 +4,7 @@
 // SDI fill + key output through the DeckLink SDK (scheduled playback).
 //   keyMode "dual":  fill on one output, key (alpha as luma) on a second output of the same card,
 //                    scheduled frame-for-frame and checked against the card's reference clock.
-//                    Works in any duplex profile (e.g. Quad 2 in 8 x half duplex).
+//                    Needs the card in half duplex (Quad 2: 8 x half duplex).
 //   keyMode "keyer": the card's own external keyer (IDeckLinkKeyer): one sub-device, fill on its
 //                    output connector and key on its partner. Needs a profile with external keying
 //                    (Quad 2: 4 x full duplex).
@@ -40,6 +40,7 @@ struct OutputSettings {
   std::string fillDevice, keyDevice;  // "pid-xxxxxxxx"
   bool premultiplied = true;          // fill as rendered (premultiplied by alpha) or un-premultiplied
   int keyerLevel = 255;               // card keyer only
+  std::string background = "#000000"; // keyMode "fill" only: the color behind the graphics, "#rrggbb"
   nlohmann::ordered_json toJson() const;
   static OutputSettings fromJson(const nlohmann::ordered_json& j);
 };

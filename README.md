@@ -43,12 +43,17 @@ OGraf .zip ──upload──► library (/var/lib/webkeyer/graphics)
                           fill only
 ```
 
-* **Two outputs** works in any card profile (e.g. a Quad 2 in 8 × half duplex). Both outputs run from the card's clock;
+* **Two outputs** needs the card in half duplex (a Quad 2 in **8 × half duplex**). Both outputs run from the card's clock;
   WebKeyer checks twice a second that they show the same frame (scheduled stream time) and that their video timing is
   in phase (hardware clock), and restarts both outputs if the key ever comes up a frame off.
 * **Card keyer** uses the DeckLink's own external keyer: fill on the sub-device's output connector, key on its partner.
-  On a Quad 2 this needs the **4 × full-duplex** profile (Desktop Video Setup), which changes every connector on the card.
+  This needs the card in full duplex (a Quad 2 in **4 × full duplex**).
+* An output does not start while the card is in the wrong profile for its mode. The settings page offers to switch the
+  card and only does so after you accept: every connector on the card changes, other programs using the card are
+  interrupted, and WebKeyer may restart (graphics on air are cleared). If the switch fails the old profile is put back.
+  Cards without a choice of profiles are not affected.
 * The fill is **premultiplied** by default (that is how Chromium renders); set the switcher's key to *pre-multiplied*.
+* **Fill only** mode draws the graphics over a background color you choose (`output.background`, black by default).
   Untick "Premultiplied fill" to send straight fill instead.
 * Where the card doesn't take RGB for a format (e.g. 1080p 59.94 on a Quad 2 half-duplex output), WebKeyer converts to
   8-bit 4:2:2 itself (BT.709, video levels).
@@ -124,7 +129,7 @@ sudo apt install ./webkeyer_0.1.3_amd64.deb
 ```
 
 Needs Blackmagic Desktop Video (`desktopvideo`) and, for GPU WebGL, the NVIDIA Vulkan driver (`nvidia-vulkan-icd`).
-Config: `/etc/webkeyer/config.json` (port, basic auth, channels, upload limit, `gpu`). State and graphics:
+Config: `/etc/webkeyer/config.json` (port, API key and basic auth, channels, upload limit, `gpu`). State and graphics:
 `/var/lib/webkeyer`. Log: `journalctl -u webkeyer`.
 
 ## Build
@@ -147,6 +152,8 @@ The DeckLink SDK and CEF are not part of this repository; download them yourself
 |---|---|---|
 | GET | `/api/status` | channels with settings, output status, layers |
 | GET | `/api/devices` | DeckLink outputs, connectors, whether another program is using them; video formats |
+| POST | `/api/devices/keyer-profile` | switch the card to full duplex for the card keyer: `{confirm: true, card}` (`card` = `cardId`, only needed with several cards). Answers `restarting: true` when WebKeyer restarts |
+| POST | `/api/devices/dual-profile` | the same, to half duplex for two outputs |
 | GET | `/api/graphics` | library |
 | POST | `/api/graphics?name=file.zip` | the zip as the request body |
 | POST | `/api/pages` | add a web page (URL) as a graphic: `{name, url, width, height, x, y, scale, transition: fade\|cut, reloadMinutes, fields}`. `{{field}}` in the url is filled from `fields` (name -> default). The same name replaces the earlier page. It then loads like any graphic (`graphicId` from `/api/graphics`, `kind: "page"`) |
@@ -201,7 +208,7 @@ Example: `curl -X POST -d '{"graphicId":"<id>","data":{"headline":"Alex Morgan"}
 ## Notes and limits
 
 * Uploaded graphics run as JavaScript inside Chromium on the server (no Chromium sandbox: it runs as a hardened
-  systemd service instead). Only let trusted people upload; turn on basic auth in the config for shared networks.
+  systemd service instead). Only let trusted people upload; turn on auth in the config for shared networks (`http.auth`, or the API key box on the settings page, which applies at once: an `apiKey` for scripts and tools, sent as `Authorization: Bearer <key>` or `X-API-Key: <key>`, and/or a `user` and `password` for browsers).
 * Environment: `WEBKEYER_INTERNAL_FRAMES=1` lets Chromium pace its own frames instead of the output clock (debugging);
   `WEBKEYER_CEF_LOG=1` turns on Chromium warnings in the log.
 * With the output off, the renderer only draws while a preview page is open or a command is being carried out (a browser-source page renders by itself).

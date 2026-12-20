@@ -99,6 +99,34 @@ bool constEq(const std::string& a, const std::string& b) {
   return d == 0;
 }
 
+// The value of one cookie from a "Cookie:" header, or "".
+std::string cookieValue(const std::string& header, const std::string& name) {
+  size_t pos = 0;
+  while (pos < header.size()) {
+    size_t end = header.find(';', pos);
+    if (end == std::string::npos) end = header.size();
+    std::string kv = trim(header.substr(pos, end - pos));
+    if (kv.compare(0, name.size() + 1, name + "=") == 0) return HttpServer::urlDecode(kv.substr(name.size() + 1));
+    pos = end + 1;
+  }
+  return "";
+}
+
+// Shown to a browser that has no valid key: it keeps the key in a cookie and tries again.
+const char* kSignInPage =
+    "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>WebKeyer sign in</title><style>"
+    "body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f1115;color:#e6e8ec;font:14px system-ui,\"Segoe UI\",sans-serif}"
+    "form{background:#171a21;border:1px solid #2a2f3a;border-radius:8px;padding:22px;width:min(360px,90vw)}"
+    "h1{font-size:17px;margin:0 0 6px}p{color:#8b93a3;margin:0 0 14px;font-size:13px}"
+    "input{width:100%;box-sizing:border-box;background:#1e222b;border:1px solid #2a2f3a;border-radius:6px;padding:8px;color:inherit;font:inherit}"
+    "button{margin-top:12px;background:#3e63dd;border:1px solid #3e63dd;border-radius:6px;color:#fff;padding:7px 16px;font:inherit;cursor:pointer}"
+    "</style></head><body><form id=\"f\"><h1>WebKeyer</h1><p>Enter the API key to open this page.</p>"
+    "<input id=\"k\" type=\"password\" autocomplete=\"off\" autofocus placeholder=\"API key\"><button>Sign in</button></form>"
+    "<script>document.getElementById('f').onsubmit=function(e){e.preventDefault();"
+    "document.cookie='wk_key='+encodeURIComponent(document.getElementById('k').value.trim())+'; path=/; SameSite=Strict; max-age=31536000';"
+    "location.reload();};</script></body></html>";
+
 // "Date: ...\r\n" (graphics read the time of day from it).
 std::string dateHeader() {
   time_t t = time(nullptr);
@@ -312,14 +340,32 @@ void HttpServer::serve(int fd, const std::string& peer) {
     // Sign-in is checked before the body is read, so a stranger can't make the server hold a big upload.
     // Local requests (the renderer loading its page and graphics) need no sign-in.
     bool allowed = true;
-    if (peer != "127.0.0.1" && !authUser_.empty()) {
+    const std::string apiKey = this->apiKey();
+    bool needAuth = !authUser_.empty() || !apiKey.empty();
+    if (peer != "127.0.0.1" && needAuth) {
       std::string a = r.header("authorization");
-      std::string cred = a.compare(0, 6, "Basic ") == 0 ? base64Decode(a.substr(6)) : std::string();
-      allowed = constEq(cred, authUser_ + ":" + authPass_);
+      allowed = false;
+      if (!apiKey.empty()) {
+        std::string key = r.header("x-api-key");
+        if (key.empty() && a.compare(0, 7, "Bearer ") == 0) key = trim(a.substr(7));
+        if (key.empty()) key = cookieValue(r.header("cookie"), "wk_key");  // a browser that signed in
+        allowed = !key.empty() && constEq(key, apiKey);
+      }
+      if (!allowed && !authUser_.empty()) {
+        std::string cred = a.compare(0, 6, "Basic ") == 0 ? base64Decode(a.substr(6)) : std::string();
+        allowed = constEq(cred, authUser_ + ":" + authPass_);
+      }
     }
     if (!allowed) {
-      res = HttpResponse::error(401, "sign in required");
-      res.headers = "WWW-Authenticate: Basic realm=\"WebKeyer\"\r\n";
+      res = HttpResponse::error(401, apiKey.empty() ? "sign in required" : "sign in or API key required");
+      if (!authUser_.empty()) {
+        res.headers = "WWW-Authenticate: Basic realm=\"WebKeyer\"\r\n";
+      } else if (r.method == "GET" && r.header("accept").find("text/html") != std::string::npos) {
+        res.contentType = "text/html; charset=utf-8";  // a browser asking for a page: let the person type the key
+        res.body = kSignInPage;
+      } else {
+        res.headers = "WWW-Authenticate: Bearer realm=\"WebKeyer\"\r\n";
+      }
     }
     bool bodyOk = true;
     if (clen > (allowed ? maxBody_ : std::min<size_t>(maxBody_, 65536))) {

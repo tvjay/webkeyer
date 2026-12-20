@@ -4,7 +4,13 @@
 
 
 #include <cstdio>
+#include <chrono>
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
+#include <map>
+#include <set>
+#include <thread>
 
 #include "DeckLinkAPI.h"
 
@@ -22,12 +28,98 @@ std::string hex8(int64_t v) {
   return b;
 }
 
+// "cardId" of a device (the same for all sub-devices of a card), and its persistent id.
+std::string cardOf(IDeckLink* dl, int64_t& pid) {
+  IDeckLinkProfileAttributes* a = nullptr;
+  int64_t grp = 0;
+  pid = 0;
+  if (dl->QueryInterface(IID_IDeckLinkProfileAttributes, (void**)&a) == S_OK) {
+    a->GetInt(BMDDeckLinkPersistentID, &pid);
+    if (a->GetInt(BMDDeckLinkDeviceGroupID, &grp) != S_OK) grp = pid;
+    a->Release();
+  }
+  return hex8(grp);
+}
+
+struct ProfileInfo {
+  int64_t id = 0, duplex = 0, subDevices = 1;
+  bool ext = false, active = false;
+};
+// Calls f(profile, info) for every profile of the device until f returns false. Nothing for cards with one profile.
+template <class F>
+void eachProfile(IDeckLink* dl, F f) {
+  IDeckLinkProfileManager* pm = nullptr;
+  if (dl->QueryInterface(IID_IDeckLinkProfileManager, (void**)&pm) != S_OK) return;
+  IDeckLinkProfileIterator* it = nullptr;
+  if (pm->GetProfiles(&it) == S_OK) {
+    IDeckLinkProfile* p = nullptr;
+    bool go = true;
+    while (go && it->Next(&p) == S_OK) {
+      ProfileInfo i;
+      IDeckLinkProfileAttributes* a = nullptr;
+      if (p->QueryInterface(IID_IDeckLinkProfileAttributes, (void**)&a) == S_OK) {
+        a->GetInt(BMDDeckLinkProfileID, &i.id);
+        a->GetInt(BMDDeckLinkDuplex, &i.duplex);
+        a->GetInt(BMDDeckLinkNumberOfSubDevices, &i.subDevices);
+        a->GetFlag(BMDDeckLinkSupportsExternalKeying, &i.ext);
+        a->Release();
+      }
+      p->IsActive(&i.active);
+      go = f(p, i);
+      p->Release();
+    }
+    it->Release();
+  }
+  pm->Release();
+}
+
+// The device's profile for the card keyer (full) or for two outputs, 0 if it has none. An active one that fits
+// stays; else the one with the most sub-devices. One half-duplex sub-device is no use for two outputs.
+int64_t targetProfile(IDeckLink* dl, bool full) {
+  int64_t best = 0, most = 0;
+  bool bestActive = false;
+  eachProfile(dl, [&](IDeckLinkProfile*, const ProfileInfo& i) {
+    bool fits = full ? i.ext && i.duplex == bmdDuplexFull : i.duplex == bmdDuplexHalf && i.id != bmdProfileOneSubDeviceHalfDuplex;
+    if (fits && !bestActive && (i.active || i.subDevices > most)) best = i.id, most = i.subDevices, bestActive = i.active;
+    return true;
+  });
+  return best;
+}
+
 }  // namespace
 
+
+namespace {
+// Registering for device notifications keeps the driver library's device list current: without it a
+// long-running process misses sub-devices that come back after a card profile change.
+class DeviceWatch : public IDeckLinkDeviceNotificationCallback {
+ public:
+  HRESULT QueryInterface(REFIID, LPVOID* p) override { *p = nullptr; return E_NOINTERFACE; }
+  ULONG AddRef() override { return 2; }
+  ULONG Release() override { return 1; }  // lives for the whole process
+  HRESULT DeckLinkDeviceArrived(IDeckLink*) override { return S_OK; }
+  HRESULT DeckLinkDeviceRemoved(IDeckLink*) override { return S_OK; }
+};
+void watchDevices() {
+  static DeviceWatch cb;
+  static IDeckLinkDiscovery* disc = [] {
+    IDeckLinkDiscovery* d = CreateDeckLinkDiscoveryInstance();
+    if (d && d->InstallDeviceNotifications(&cb) != S_OK) { d->Release(); d = nullptr; }
+    return d;
+  }();
+  (void)disc;
+}
+}  // namespace
 json listDeckLinkDevices() {
+  watchDevices();
   json out = json::array();
   IDeckLinkIterator* it = CreateDeckLinkIteratorInstance();
   if (!it) return out;
+  struct Card {
+    std::string profile;
+    bool canFull = false, canHalf = false;
+  };
+  std::map<std::string, Card> cards;
   IDeckLink* dl = nullptr;
   for (int i = 0; it->Next(&dl) == S_OK; ++i) {
     json d;
@@ -45,7 +137,7 @@ json listDeckLinkDevices() {
     bool ext = false, intk = false;
     if (dl->QueryInterface(IID_IDeckLinkProfileAttributes, (void**)&a) == S_OK) {
       if (a->GetInt(BMDDeckLinkPersistentID, &pid) != S_OK) pid = i;
-      a->GetInt(BMDDeckLinkDeviceGroupID, &grp);
+      if (a->GetInt(BMDDeckLinkDeviceGroupID, &grp) != S_OK) grp = pid;
       a->GetInt(BMDDeckLinkSubDeviceIndex, &sub);
       a->GetInt(BMDDeckLinkNumberOfSubDevices, &nsub);
       a->GetInt(BMDDeckLinkDuplex, &duplex);
@@ -84,14 +176,25 @@ json listDeckLinkDevices() {
     }
     d["busyCapture"] = (busy & bmdDeviceCaptureBusy) != 0;
     d["busyPlayback"] = (busy & bmdDevicePlaybackBusy) != 0;
+    Card& card = cards[d["cardId"].get<std::string>()];
+    if (dx != "inactive") card.profile = card.profile.empty() || card.profile == dx ? dx : "mixed";
+    card.canFull = card.canFull || targetProfile(dl, true) != 0;
+    card.canHalf = card.canHalf || targetProfile(dl, false) != 0;
     out.push_back(d);
     dl->Release();
   }
   it->Release();
+  // The profile of the whole card: "full", "half", "mixed" (pairs differ), and whether it can be switched.
+  for (auto& d : out) {
+    const Card& card = cards[d["cardId"].get<std::string>()];
+    d["cardProfile"] = card.profile;
+    d["cardSwitchable"] = card.canFull && card.canHalf;
+  }
   return out;
 }
 
 IDeckLink* openDeckLink(const std::string& id) {
+  watchDevices();
   IDeckLinkIterator* it = CreateDeckLinkIteratorInstance();
   if (!it) return nullptr;
   int wantIndex = -1;
@@ -117,4 +220,152 @@ IDeckLink* openDeckLink(const std::string& id) {
   }
   it->Release();
   return found;
+}
+
+// ---- card profiles ----
+// On a Quad 2 each pair of sub-devices has a profile of its own, so a card is switched pair by pair. Activating a
+// profile also changes its peers.
+namespace {
+
+const char* profileName(bool full) { return full ? "full" : "half"; }
+
+// Calls f(device, persistent id) for every sub-device of the card until f returns false.
+template <class F>
+bool eachSubDevice(const std::string& cardId, F f) {
+  IDeckLinkIterator* it = CreateDeckLinkIteratorInstance();
+  if (!it) return false;
+  IDeckLink* dl = nullptr;
+  bool go = true;
+  while (go && it->Next(&dl) == S_OK) {
+    int64_t pid = 0;
+    if (cardOf(dl, pid) == cardId) go = f(dl, pid);
+    dl->Release();
+  }
+  it->Release();
+  return true;
+}
+
+// Activates, one after the other, the profile that choose(device, persistent id) names (0 = leave alone).
+// Each sub-device is handled once; peers of a chosen profile count as handled.
+template <class Choose>
+bool activateProfiles(const std::string& cardId, Choose choose, std::string& err) {
+  std::set<int64_t> done;
+  for (bool changed = true; changed && err.empty();) {
+    changed = false;
+    bool ok = eachSubDevice(cardId, [&](IDeckLink* dl, int64_t pid) {
+      if (done.count(pid)) return true;
+      int64_t want = choose(dl, pid);
+      if (!want) return true;
+      eachProfile(dl, [&](IDeckLinkProfile* p, const ProfileInfo& i) {
+        if (i.id != want) return true;
+        done.insert(pid);
+        IDeckLinkProfileIterator* peers = nullptr;
+        if (p->GetPeers(&peers) == S_OK && peers) {
+          IDeckLinkProfile* q = nullptr;
+          while (peers->Next(&q) == S_OK) {
+            IDeckLink* d = nullptr;
+            int64_t other = 0;
+            if (q->GetDevice(&d) == S_OK && d) {
+              cardOf(d, other);
+              done.insert(other);
+              d->Release();
+            }
+            q->Release();
+          }
+          peers->Release();
+        }
+        if (!i.active) {
+          if (p->SetActive() == S_OK) changed = true;
+          else err = "the driver refused to change the card profile (is another program using the card?)";
+        }
+        return false;
+      });
+      return !changed && err.empty();
+    });
+    if (!ok) err = "the DeckLink driver is not available";
+    if (changed) std::this_thread::sleep_for(std::chrono::seconds(3));  // the driver re-enumerates the card
+  }
+  return err.empty();
+}
+
+// The profile of the sub-devices that are visible now, and how many are not.
+std::string cardProfileNow(const std::string& cardId, int& missing, int known) {
+  std::string profile;
+  int seen = 0, total = known;
+  for (auto& d : listDeckLinkDevices()) {
+    if (d.value("cardId", "") != cardId) continue;
+    ++seen;
+    total = std::max(total, (int)d.value("subDevices", 1));
+    profile = d.value("cardProfile", "");
+  }
+  missing = std::max(0, total - seen);
+  return profile;
+}
+
+}  // namespace
+
+std::string cardProfileProblem(const std::string& keyMode, const std::string& fillDevice, const std::string& keyDevice) {
+  if (keyMode != "keyer" && keyMode != "dual") return "";
+  const bool full = keyMode == "keyer";
+  for (auto& d : listDeckLinkDevices()) {
+    std::string id = d.value("id", ""), index = std::to_string(d.value("index", 0));
+    bool used = id == fillDevice || index == fillDevice || (!full && (id == keyDevice || index == keyDevice));
+    if (!used || !d.value("cardSwitchable", false) || d.value("cardProfile", "") == profileName(full)) continue;
+    return full ? "the card keyer needs the card in full duplex; switch the card profile on the settings page first"
+                : "two outputs need the card in half duplex; switch the card profile on the settings page first";
+  }
+  return "";
+}
+
+bool switchCardProfile(const std::string& cardId, bool full, std::string& err, bool& restart) {
+  restart = false;
+  int known = 0, missing = 0;
+  bool possible = false;
+  std::map<int64_t, int64_t> before;  // persistent id -> active profile
+  eachSubDevice(cardId, [&](IDeckLink* dl, int64_t pid) {
+    ++known;
+    possible = possible || targetProfile(dl, full) != 0;
+    eachProfile(dl, [&](IDeckLinkProfile*, const ProfileInfo& i) {
+      if (i.active && i.duplex != bmdDuplexInactive) before[pid] = i.id;
+      return true;
+    });
+    return true;
+  });
+  if (!known) return err = "no such DeckLink card", false;
+  if (!possible) return err = full ? "this card has no profile with the card keyer" : "this card has no half-duplex profile", false;
+
+  // Waits for the driver to show the wanted profile; a card that is hidden completely needs a fresh process.
+  auto settled = [&](auto good) {
+    for (int i = 0; i < 20; ++i) {
+      std::string now = cardProfileNow(cardId, missing, known);
+      if (good(now)) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+    return cardProfileNow(cardId, missing, known).empty();
+  };
+  bool ok = activateProfiles(cardId, [&](IDeckLink* dl, int64_t) { return targetProfile(dl, full); }, err);
+  if (ok && !settled([&](const std::string& now) { return now == profileName(full); })) {
+    err = "the card did not change its profile completely";
+    ok = false;
+  }
+  if (!ok) {
+    std::string undoErr;
+    bool undone = activateProfiles(cardId, [&](IDeckLink*, int64_t pid) {
+      auto b = before.find(pid);
+      return b == before.end() ? (int64_t)0 : b->second;
+    }, undoErr);
+    // Compare sub-device by sub-device: the card may have been in a mix of profiles.
+    if (undone) eachSubDevice(cardId, [&](IDeckLink* dl, int64_t pid) {
+      eachProfile(dl, [&](IDeckLinkProfile*, const ProfileInfo& i) {
+        auto b = before.find(pid);
+        if (b != before.end() && i.id == b->second && !i.active) undone = false;
+        return true;
+      });
+      return true;
+    });
+    err += undone ? "; the old profile was kept" : "; the old profile could not be put back completely, check Desktop Video Setup";
+  }
+  cardProfileNow(cardId, missing, known);
+  restart = missing > 0;
+  return ok;
 }
