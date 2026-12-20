@@ -318,16 +318,35 @@ function setSoundForm(g) {
   $('aVol').value = Math.round((s.volume ?? 1) * 100);
   $('aVolOut').textContent = `${$('aVol').value}%`;
   $('aLoop').checked = !!s.loop;
+  $('aOn').checked = s.on !== false;
+  // A web page only has audio on/off and volume (its sound is the page's own, not in/out/loop sounds).
+  const page = !!g && g.kind === 'page';
+  for (const id of ['sndIn', 'aLoopRow', 'sndLib']) $(id).hidden = page;
+  $('aOnRow').hidden = !page;
+  // Skip animation means nothing for a web page, so it is hidden there (and never sent).
+  $('skipRow').hidden = page;
+  if (page) $('skipAnim').checked = false;
   updateSoundSummary();
 }
 
+const isPageSel = () => state.selected?.kind === 'page';
+
 function updateSoundSummary() {
+  if (isPageSel()) {
+    $('soundSum').textContent = $('aOn').checked ? `On · ${$('aVol').value}%` : 'Off';
+    return;
+  }
   const i = $('aIn').value, o = $('aOut').value;
   $('soundSum').textContent = i || o ? [i && `In: ${i}`, o && `Out: ${o}`].filter(Boolean).join(' · ') : 'None';
 }
 
-// {in, out, volume, loop}, or undefined when no sound is chosen.
+// {in, out, volume, loop}, or undefined when no sound is chosen. For a web page: {on, volume}.
 function soundData() {
+  if (isPageSel()) {
+    const p = { on: $('aOn').checked, volume: $('aVol').value / 100 };
+    localStorage.setItem(`wk.sound.${state.selected.id}`, JSON.stringify(p));
+    return p;
+  }
   const o = { in: $('aIn').value, out: $('aOut').value, volume: $('aVol').value / 100, loop: $('aLoop').checked };
   if (state.selected) localStorage.setItem(`wk.sound.${state.selected.id}`, JSON.stringify(o));
   return o.in || o.out ? o : undefined;

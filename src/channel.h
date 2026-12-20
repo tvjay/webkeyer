@@ -131,6 +131,7 @@ class Channel {
   void onConsole(const std::string& msg, int level, const std::string& source, int line);
   void onPageEvent(const nlohmann::ordered_json& ev);
   void onAudio(const float** data, int channels, int frames) { audio_.push(data, channels, frames); }
+  void setAudioGain(float g) { audio_.setGain(g); }
   void audioError(const std::string& m);
   void setAudioChannels(int n) { audioChannels_ = n; }
   int audioChannels() const { return audioChannels_; }

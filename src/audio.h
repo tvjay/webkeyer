@@ -34,9 +34,10 @@ class AudioBus {
   void push(const float* const* data, int channels, int frames) {
     if (channels < 1 || frames < 1 || !data) return;
     float pk = 0;
+    const float g = gain_.load();
     std::lock_guard<std::mutex> l(mu_);
     for (int i = 0; i < frames; ++i) {
-      float a = data[0][i], b = channels > 1 ? data[1][i] : a;
+      float a = data[0][i] * g, b = (channels > 1 ? data[1][i] : data[0][i]) * g;
       size_t p = (size_t)((write_ + i) % kCap);
       buf_[0][p] = a, buf_[1][p] = b;
       pk = std::max(pk, std::max(std::fabs(a), std::fabs(b)));
@@ -79,6 +80,9 @@ class AudioBus {
     }
   }
 
+  // Gain on everything captured (0 = silent): the on/off and volume of a web page graphic.
+  void setGain(float g) { gain_ = std::max(0.f, std::min(1.f, g)); }
+
   void start(Reader& rd) {
     std::lock_guard<std::mutex> l(mu_);
     rd.cursor = write_;
@@ -109,6 +113,7 @@ class AudioBus {
   uint64_t write_ = 0, packets_ = 0;
   float peak_ = 0;
   std::atomic<int64_t> lastPushMs_{0};
+  std::atomic<float> gain_{1.f};
 };
 
 // 16-bit interleaved from planar float (clipped), as DeckLink takes it.

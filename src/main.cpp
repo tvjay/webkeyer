@@ -354,12 +354,26 @@ HttpResponse layerOp(const std::shared_ptr<Channel>& ch, int layer, const std::s
     if (!gStore->find(gid, g)) return HttpResponse::error(404, "no such graphic: " + gid);
     json data = fillDefaults(g.manifest.value("schema", json::object()), body.value("data", json::object()));
     std::string aerr;
-    json audio = cleanAudio(body.value("audio", json::object()), aerr);
-    if (!aerr.empty()) return HttpResponse::error(400, aerr);
+    json audio;
+    const bool isPage = g.manifest.value("v_kind", "") == "page";
+    if (isPage) {
+      // A web page has no in/out/loop sounds, only on/off and volume. Its sound is captured together with
+      // everything else on the channel, so the setting is a gain on the channel's captured audio.
+      json a = body.value("audio", json::object());
+      bool on = a.is_object() ? a.value("on", true) : true;
+      double v = a.is_object() && a.contains("volume") && a["volume"].is_number() ? a["volume"].get<double>() : 1.0;
+      v = std::max(0.0, std::min(1.0, v));
+      audio = json{{"on", on}, {"volume", v}};
+      ch->setAudioGain(on ? (float)v : 0.f);
+    } else {
+      audio = cleanAudio(body.value("audio", json::object()), aerr);
+      if (!aerr.empty()) return HttpResponse::error(400, aerr);
+      ch->setAudioGain(1.f);
+    }
     cmd["op"] = "load";
     cmd["url"] = g.mainUrl();
     cmd["data"] = data;
-    cmd["audio"] = audio;
+    cmd["audio"] = isPage ? json::object() : audio;
     cmd["fps"] = ch->fps();
     r = ch->command(cmd, 15000);
     if (!r.value("ok", false)) return HttpResponse::json(r.dump(), 409);
