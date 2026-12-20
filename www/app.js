@@ -578,6 +578,7 @@ function init() {
     state.view = b.dataset.view;
     for (const x of document.querySelectorAll('.seg button')) x.classList.toggle('on', x === b);
   });
+  $('addPage').addEventListener('click', addPage);
   $('take').addEventListener('click', () => control('take'));
   $('cue').addEventListener('click', () => control('cue'));
   $('update').addEventListener('click', () => control('update'));
