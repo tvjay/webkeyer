@@ -141,7 +141,7 @@ function renderOutStatus() {
     }
     if (o.referenceLocked !== undefined) add(o.referenceLocked ? 'ok' : 'warn', o.referenceLocked ? 'Genlock locked' : 'Genlock: free run', !o.referenceLocked);
     const n = (id) => outName(id).replace(/^SDI\s*/, '');
-    const route = st.keyMode === 'dual' ? `${n(st.keyDevice)} (Key) and ${n(st.fillDevice)} (Fill)` : st.keyMode === 'keyer' ? `${n(st.fillDevice)} (Key + Fill, card keyer)` : `${n(st.fillDevice)} (Fill only)`;
+    const route = st.keyMode === 'dual' ? `${n(st.keyDevice)} (Key) and ${n(st.fillDevice)} (Fill)` : st.keyMode === 'keyer' ? `${n(st.fillDevice)} (Key + Fill, internal keyer)` : `${n(st.fillDevice)} (Graphics on a background)`;
     add('ok', `SDI output on ${route} @ ${modeLabel.replace(/ /g, '')}`);
     if (o.late || o.dropped) add('warn', `late ${o.late} · dropped ${o.dropped}`);
   } else if (c.settings.outputEnabled) {

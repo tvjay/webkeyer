@@ -105,10 +105,10 @@ code { font-family:ui-monospace,Consolas,Menlo,monospace; font-size:.9em; backgr
   <div class="field"><label class="lbl" for="sEnabled">SDI output</label>
     <label class="switch"><input type="checkbox" id="sEnabled"><span>Output on<small>Turns the DeckLink output for this channel on or off.</small></span></label></div>
   <div class="field"><label for="sMode">Video format</label><select id="sMode"></select></div>
-  <div class="field"><span class="lbl">Key + fill</span><div>
-    <label class="choice"><input type="radio" name="keyMode" value="dual"> <b>Two outputs</b><small>Key on one SDI, fill on another. Needs the card in half duplex.</small></label>
-    <label class="choice"><input type="radio" name="keyMode" value="keyer"> <b>Card keyer</b><small>DeckLink external keyer, fill and key from one output. Needs the card in full duplex.</small></label>
-    <label class="choice"><input type="radio" name="keyMode" value="fill"> <b>Fill only</b><small>No key: the graphics are drawn over a background color you choose (black by default).</small></label>
+  <div class="field"><span class="lbl">Output type</span><div>
+    <label class="choice"><input type="radio" name="keyMode" value="dual"> <b>Separate key and fill</b><small>Fill on one SDI output, key on another. Needs the card in half duplex.</small></label>
+    <label class="choice"><input type="radio" name="keyMode" value="keyer"> <b>Internal keyer (single output)</b><small>The DeckLink keys the graphics over its own SDI input; one output carries fill and key. Needs the card in full duplex.</small></label>
+    <label class="choice"><input type="radio" name="keyMode" value="fill"> <b>Graphics on a background</b><small>No key signal: the graphics are drawn over a background color you choose (black by default).</small></label>
   </div></div>
   <div class="field" id="fillRow"><label for="sFill" id="fillLbl">Fill output</label><select id="sFill"></select></div>
   <div class="field" id="keyRow"><label for="sKey">Key output</label><select id="sKey"></select></div>
@@ -212,7 +212,7 @@ function deviceOptions(sel, current, role) {
     else if (d.busyPlayback && !d.mine) { note = ' (output busy: another program)'; disabled = true; }
     else if (d.busyCapture && d.duplex !== 'full') { note = ' (used as an input by another program)'; disabled = true; }
     else if (d.busyCapture) note = ' (its input is in use; the output side is free)';
-    if (keyer && !d.externalKeying) { note = ' (no card keyer in this profile)'; disabled = true; }
+    if (keyer && !d.externalKeying) { note = ' (no internal keyer in this profile)'; disabled = true; }
     const where = keyer && d.keySdi ? `SDI ${d.sdi} fill + SDI ${d.keySdi} key` : `SDI ${d.sdi}`;
     opts.push(h('option', { value: d.id, selected: d.id === current, disabled: disabled && d.id !== current }, `${where} · ${d.name}${note}`));
   }
@@ -234,8 +234,8 @@ function syncForm() {
   let note = '';
   const card = cardToSwitch(km);
   $('sSwitch').hidden = true; // never shown: the profile switch is offered automatically when the mode needs it
-  if (card) note = `${km === 'keyer' ? 'Card keyer' : 'Two outputs'} needs the card in ${duplexName(card.want)}, and it is in ${duplexName(card.now)}. The SDI output cannot start until the card is switched.`;
-  else if (km === 'keyer' && !devs.some((d) => d.externalKeying)) note = 'No DeckLink output here offers the card keyer.';
+  if (card) note = `${km === 'keyer' ? 'Internal keyer' : 'Separate key and fill'} needs the card in ${duplexName(card.want)}, and it is in ${duplexName(card.now)}. The SDI output cannot start until the card is switched.`;
+  else if (km === 'keyer' && !devs.some((d) => d.externalKeying)) note = 'No DeckLink output here offers the internal keyer.';
   if (km === 'dual') {
     const f = devs.find((d) => d.id === $('sFill').value), k = devs.find((d) => d.id === $('sKey').value);
     if (!card && f && k && f.cardId !== k.cardId) note = 'Key and fill are on different cards: they are only in step if both cards are locked to the same reference.';
@@ -345,7 +345,7 @@ const duplexName = (p) => p === 'mixed' ? 'a mix of full and half duplex' : p ==
 // Asks, then switches the card. True when the card is in the wanted profile afterwards.
 async function offerSwitch(card, km) {
   const others = card.devs.filter((d) => (d.busyCapture || d.busyPlayback) && !d.mine).map((d) => `SDI ${d.busyCapture && d.keySdi ? d.keySdi : d.sdi}`);
-  const ok = confirm(`${km === 'keyer' ? 'Card keyer needs the card in full duplex.' : 'Two outputs needs the card in half duplex.'} It is in ${duplexName(card.now)} now.\n\n` +
+  const ok = confirm(`${km === 'keyer' ? 'Internal keyer needs the card in full duplex.' : 'Separate key and fill needs the card in half duplex.'} It is in ${duplexName(card.now)} now.\n\n` +
     `Switch the card to ${duplexName(card.want)}?\n\n` +
     '• Every connector on the card changes.\n' +
     (others.length ? `• In use by another program now, and will be interrupted: ${others.join(', ')}.\n` : '• Any other program using the card is interrupted.\n') +
