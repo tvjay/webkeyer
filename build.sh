@@ -45,5 +45,6 @@ cp -u "$CEF"/Release/*.so* "$CEF"/Release/*.bin "$CEF"/Release/*.json build/dist
 cp -u "$CEF"/Resources/*.pak "$CEF"/Resources/icudtl.dat build/dist/
 mkdir -p build/dist/locales && cp -u "$CEF"/Resources/locales/en-US.pak build/dist/locales/
 rm -rf build/dist/www && cp -r www build/dist/www
+rm -f build/dist/www/graphics-inventory.html   # internal, gitignored page: never ship it in a package
 strip build/dist/webkeyer
 echo "built: build/dist/webkeyer"

@@ -1,3 +1,6 @@
 build/
 release/
 *.deb
+
+# Internal, unlinked page generated from the Singular graphics spreadsheet
+www/graphics-inventory.html

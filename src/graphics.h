@@ -27,6 +27,8 @@ class GraphicsStore {
   void scan();
   // Unpacks and registers a package; replaces a package with the same name. Returns the graphics added.
   bool upload(const std::string& zip, const std::string& fileName, std::vector<Graphic>& added, std::string& err);
+  // Creates (or replaces) a web page graphic: an OGraf package generated around a URL. spec: {name, url, ...options}.
+  bool addPage(const nlohmann::ordered_json& spec, std::vector<Graphic>& added, std::string& err);
   bool removePackage(const std::string& package, std::string& err);
   bool find(const std::string& id, Graphic& out) const;
   nlohmann::ordered_json list() const;
@@ -34,6 +36,7 @@ class GraphicsStore {
   std::string resolveFile(const std::string& tail) const;
 
  private:
+  bool install(const std::string& tmpName, const std::string& pkg, const std::string& fileName, std::vector<Graphic>& added, std::string& err);
   std::vector<Graphic> scanPackage(const std::string& package, std::string* firstError) const;
   std::string root_;
   std::mutex uploadMu_;  // one upload or removal at a time

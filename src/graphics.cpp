@@ -8,7 +8,9 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <regex>
 
+#include "page_host.h"
 #include "util.h"
 #include "zip.h"
 
@@ -92,6 +94,9 @@ json Graphic::toJson() const {
     thumb = manifest["thumbnails"][0].value("file", "");
   j["thumbnail"] = thumb.empty() ? "" : baseUrl() + urlEncodePath(thumb) + "?rev=" + std::to_string(rev);
   j["uploadedAt"] = uploadedAt;
+  // "ograf" for an uploaded package, "page" for a web page (URL) graphic made by addPage.
+  j["kind"] = manifest.value("v_kind", "ograf");
+  if (j["kind"] == "page") j["url"] = manifest.value("v_url", "");
   return j;
 }
 
@@ -208,7 +213,19 @@ bool GraphicsStore::upload(const std::string& zip, const std::string& fileName, 
   if (found.empty())
     return fail(firstErr.empty() ? "no OGraf manifest (*.ograf.json) found in " + fileName : "not a usable OGraf graphic: " + firstErr);
   std::string pkg = slug(found[0].manifest.value("id", found[0].manifest.value("name", fileName)));
+  return install(tmpName, pkg, fileName, added, err);
+}
 
+// Moves the prepared folder <root>/<tmpName> into place as package <pkg>, replacing an older copy, and registers
+// its graphics. The caller holds uploadMu_.
+bool GraphicsStore::install(const std::string& tmpName, const std::string& pkg, const std::string& fileName,
+                            std::vector<Graphic>& added, std::string& err) {
+  std::error_code ec;
+  fs::path tmp = fs::path(root_) / tmpName;
+  auto fail = [&](const std::string& m) {
+    err = m;
+    return false;
+  };
   int rev = 1;
   fs::path dest = fs::path(root_) / pkg;
   {
@@ -240,6 +257,74 @@ bool GraphicsStore::upload(const std::string& zip, const std::string& fileName, 
                   graphics_.end());
   graphics_.insert(graphics_.end(), added.begin(), added.end());
   return true;
+}
+
+// A web page graphic is a generated OGraf package: a manifest whose fields are the page options, plus the shared
+// page-host module (an iframe on the layer). Everything downstream (layers, API, outputs) treats it like any graphic.
+bool GraphicsStore::addPage(const json& spec, std::vector<Graphic>& added, std::string& err) {
+  if (!spec.is_object()) return err = "send a JSON object {name, url}", false;
+  auto str = [&](const char* k) {
+    std::string s = spec.contains(k) && spec[k].is_string() ? spec[k].get<std::string>() : "";
+    size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+  };
+  std::string name = str("name"), url = str("url");
+  if (name.empty() || name.size() > 80) return err = "name is required (1-80 characters)", false;
+  if (url.size() > 2000 || (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) ||
+      std::any_of(url.begin(), url.end(), [](unsigned char c) { return c <= ' ' || c == 127; }))
+    return err = "url must be an http:// or https:// address without spaces", false;
+
+  auto num = [&](const char* k, double def, double lo, double hi) {
+    double v = spec.contains(k) && spec[k].is_number() ? spec[k].get<double>() : def;
+    return std::min(hi, std::max(lo, v));
+  };
+  std::string transition = str("transition") == "cut" ? "cut" : "fade";
+  json props = json::object();
+  props["url"] = {{"type", "string"}, {"title", "Page address (URL)"},
+                  {"description", "Use {{field}} in the address to fill it from the fields below."}, {"default", url}};
+  props["width"] = {{"type", "number"}, {"title", "Page width (px)"}, {"default", num("width", 1920, 1, 7680)}};
+  props["height"] = {{"type", "number"}, {"title", "Page height (px)"}, {"default", num("height", 1080, 1, 4320)}};
+  props["x"] = {{"type", "number"}, {"title", "Left position (px)"}, {"default", num("x", 0, -7680, 7680)}};
+  props["y"] = {{"type", "number"}, {"title", "Top position (px)"}, {"default", num("y", 0, -4320, 4320)}};
+  props["scale"] = {{"type", "number"}, {"title", "Scale (%)"}, {"default", num("scale", 100, 1, 1000)}};
+  props["transition"] = {{"type", "string"}, {"title", "Transition"}, {"enum", json::array({"fade", "cut"})}, {"default", transition}};
+  props["reloadMinutes"] = {{"type", "number"}, {"title", "Reload every (minutes, 0 = never)"}, {"default", num("reloadMinutes", 0, 0, 1440)}};
+  if (spec.contains("fields") && spec["fields"].is_object()) {
+    static const std::regex ok("^[A-Za-z][A-Za-z0-9_]{0,39}$");
+    for (auto& [k, v] : spec["fields"].items()) {
+      if (!std::regex_match(k, ok) || props.contains(k)) return err = "field name '" + k + "' is not allowed (letters, digits, _; not a built-in option)", false;
+      props[k] = {{"type", "string"}, {"title", k}, {"default", v.is_string() ? v.get<std::string>() : std::string()}};
+    }
+  }
+
+  std::string pkg = "page-" + slug(name);
+  json manifest = {{"$schema", "https://ograf.ebu.io/v1/specification/json-schemas/graphics/schema.json"},
+                   {"id", pkg},
+                   {"name", name},
+                   {"description", "Web page: " + url},
+                   {"version", "1.0.0"},
+                   {"main", "graphic.mjs"},
+                   {"supportsRealTime", true},
+                   {"supportsNonRealTime", false},
+                   {"stepCount", 1},
+                   {"v_kind", "page"},
+                   {"v_url", url},
+                   {"customActions", json::array({{{"id", "reload"}, {"name", "Reload page"}, {"description", "Load the page again"}}})},
+                   {"renderRequirements", json::array({{{"resolution", {{"width", {{"exact", 1920}}}, {"height", {{"exact", 1080}}}}},
+                                                       {"accessToPublicInternet", {{"exact", true}}}}})},
+                   {"schema", {{"type", "object"}, {"properties", props}}}};
+
+  std::lock_guard<std::mutex> ul(uploadMu_);
+  std::mt19937_64 rng{std::random_device{}()};
+  std::string tmpName = ".upload-" + std::to_string(rng());
+  fs::path tmp = fs::path(root_) / tmpName;
+  std::error_code ec;
+  fs::create_directories(tmp, ec);
+  if (ec) return err = "cannot create " + tmp.string() + ": " + ec.message(), false;
+  TempDir cleanup{tmp};
+  std::ofstream(tmp / "graphic.mjs", std::ios::binary) << kPageHostModule;
+  std::ofstream(tmp / (pkg + ".ograf.json"), std::ios::binary) << manifest.dump(2, ' ', false, json::error_handler_t::replace);
+  return install(tmpName, pkg, name + " (web page)", added, err);
 }
 
 bool GraphicsStore::removePackage(const std::string& package, std::string& err) {

@@ -228,12 +228,12 @@ function renderGraphics() {
   const list = state.graphics.filter((g) => !q || `${g.name} ${g.description} ${g.package}`.toLowerCase().includes(q));
   if (!list.length) {
     setChildren($('glist'), `none:${state.graphics.length}`, () => [h('li', { class: 'muted', style: 'display:block;cursor:default' },
-      state.graphics.length ? 'No match' : 'No graphics yet. Upload an OGraf package (.zip).')]);
+      state.graphics.length ? 'No match' : 'No graphics yet. Upload an OGraf package (.zip) or add a web page.')]);
     return;
   }
-  setChildren($('glist'), JSON.stringify([state.selected?.id, list.map((g) => [g.id, g.name, g.version, g.thumbnail])]), () => list.map((g) => h('li', { class: state.selected?.id === g.id ? 'sel' : '', onclick: () => select(g) },
+  setChildren($('glist'), JSON.stringify([state.selected?.id, list.map((g) => [g.id, g.name, g.version, g.thumbnail, g.kind])]), () => list.map((g) => h('li', { class: state.selected?.id === g.id ? 'sel' : '', onclick: () => select(g) },
     g.thumbnail ? h('img', { src: g.thumbnail, alt: '', loading: 'lazy' }) : h('div', { class: 'noimg' }),
-    h('div', { class: 't' }, g.name, h('small', {}, [g.version && `v${g.version}`, g.package].filter(Boolean).join(' · '))),
+    h('div', { class: 't' }, g.name, h('small', {}, [g.kind === "page" ? "web page" : g.version && `v${g.version}`, g.kind === "page" ? g.url : g.package].filter(Boolean).join(' · '))),
     h('button', { class: 'del', title: `Delete ${g.package}`, onclick: (e) => { e.stopPropagation(); delPackage(g); } }, '×'),
   )));
 }
@@ -252,6 +252,24 @@ async function delPackage(g) {
     toast(e.message, true);
   }
   loadGraphics();
+}
+
+// A web page (URL) becomes a graphic like any other: pick it, fill the fields (the address can be changed there), Take.
+async function addPage() {
+  const name = (prompt("Name for this web page graphic:") || "").trim();
+  if (!name) return;
+  const url = (prompt("Page address (https://...). Use {{field}} in it to fill parts from fields, for example https://example.com/score?team={{team}}") || "").trim();
+  if (!url) return;
+  const fields = {};
+  for (const m of url.matchAll(/\{\{\s*([A-Za-z][A-Za-z0-9_]*)\s*\}\}/g)) fields[m[1]] = "";
+  try {
+    const r = await api("POST", "api/pages", { name, url, fields });
+    toast(`Added ${r.added.map((g) => g.name).join(", ")}`);
+    await loadGraphics();
+    if (r.added[0]) select(state.graphics.find((g) => g.id === r.added[0].id));
+  } catch (e) {
+    toast(e.message, true);
+  }
 }
 
 async function uploadFiles(files) {
@@ -538,108 +556,9 @@ async function pollPreview() {
 }
 
 // ---------- settings ----------
+// The output settings live on their own page (settings.html).
 async function loadDevices() {
   try { state.devices = await api('GET', 'api/devices'); } catch (e) { toast(`Devices: ${e.message}`, true); }
-}
-
-function deviceOptions(sel, current, role) {
-  const devs = (state.devices?.devices || []).filter((d) => d.canOutput);
-  const keyer = role === 'keyer';
-  const opts = [h('option', { value: '' }, '(choose)')];
-  for (const d of devs) {
-    // In use elsewhere: by another of our channels, or (as the DeckLink driver reports) another program.
-    const mineElsewhere = d.mine && d.mine.channel !== state.channel;
-    let note = '';
-    let disabled = false;
-    if (mineElsewhere) { note = ` (keyer ${d.mine.channel})`; disabled = true; }
-    else if (d.busyPlayback && !d.mine) { note = ' (output busy: another program)'; disabled = true; }
-    else if (d.busyCapture && d.duplex !== 'full') { note = ' (used as an input by another program)'; disabled = true; }
-    else if (d.busyCapture) note = ' (its input is in use; the output side is free)';
-    if (keyer && !d.externalKeying) { note = ' (no card keyer in this profile)'; disabled = true; }
-    const where = keyer && d.keySdi ? `SDI ${d.sdi} fill + SDI ${d.keySdi} key` : `SDI ${d.sdi}`;
-    opts.push(h('option', { value: d.id, selected: d.id === current, disabled: disabled && d.id !== current }, `${where} · ${d.name}${note}`));
-  }
-  sel.replaceChildren(...opts);
-}
-
-function keyModeNow() { return (document.querySelector('input[name=keyMode]:checked') || {}).value || 'dual'; }
-
-function syncSettingsForm() {
-  const km = keyModeNow(), c = chan();
-  const st = c?.settings.output || {};
-  deviceOptions($('sFill'), $('sFill').value || st.fillDevice, km === 'keyer' ? 'keyer' : 'fill');
-  deviceOptions($('sKey'), $('sKey').value || st.keyDevice, 'key');
-  $('fillLbl').textContent = km === 'keyer' ? 'Keyer output' : 'Fill output';
-  $('keyRow').hidden = km !== 'dual';
-  $('levelRow').hidden = km !== 'keyer';
-  $('sLevelOut').textContent = $('sLevel').value;
-  const devs = state.devices?.devices || [];
-  let note = '';
-  if (km === 'keyer' && !devs.some((d) => d.externalKeying))
-    note = 'No output offers the card keyer in the current profile. On a DeckLink Quad 2 it needs the 4 × full-duplex profile (Blackmagic Desktop Video Setup), which changes every connector on the card. "Two outputs" works in any profile.';
-  if (km === 'dual') {
-    const f = devs.find((d) => d.id === $('sFill').value), k = devs.find((d) => d.id === $('sKey').value);
-    if (f && k && f.cardId !== k.cardId) note = 'Key and fill are on different cards: they are only in step if both cards are locked to the same reference.';
-  }
-  $('sNote').textContent = note;
-}
-
-async function openSettings() {
-  await loadDevices();
-  const c = chan();
-  if (!c) return;
-  const s = c.settings;
-  $('setCh').textContent = c.label;
-  $('sLabel').value = s.label || '';
-  $('sMode').replaceChildren(...(state.devices?.modes || []).map((m) => h('option', { value: m.name, selected: m.name === s.output.mode }, m.label)));
-  for (const r of document.querySelectorAll('input[name=keyMode]')) r.checked = r.value === s.output.keyMode;
-  $('sFill').value = ''; $('sKey').value = '';
-  deviceOptions($('sFill'), s.output.fillDevice, s.output.keyMode === 'keyer' ? 'keyer' : 'fill');
-  deviceOptions($('sKey'), s.output.keyDevice, 'key');
-  $('sLevel').value = s.output.keyerLevel ?? 255;
-  $('sPremul').checked = s.output.premultiplied !== false;
-  $('sEnabled').checked = !!s.outputEnabled;
-  $('sNdi').checked = !!s.ndi?.enabled;
-  $('sNdiName').value = s.ndi?.name || '';
-  $('sNdiName').placeholder = `WebKeyer ${s.label || c.id}`;
-  $('sNdiNote').textContent = c.ndi && c.ndi.available === false ? 'This build has no NDI support (build with NDI_SDK_DIR).' : '';
-  $('sOmt').checked = !!s.omt?.enabled;
-  $('sOmtName').value = s.omt?.name || '';
-  $('sOmtName').placeholder = `WebKeyer ${s.label || c.id}`;
-  $('sErr').textContent = (c.settings.outputEnabled && !c.output.running ? c.output.error : '') ||
-    (s.ndi?.enabled && !c.ndi?.running ? c.ndi?.error || '' : '') ||
-    (s.omt?.enabled && !c.omt?.running ? c.omt?.error || '' : '');
-  $('sDelCh').disabled = state.status.channels.length <= 1;
-  $('sAddCh').disabled = state.status.channels.length >= state.status.maxChannels;
-  syncSettingsForm();
-  $('settings').showModal();
-}
-
-async function applySettings(e) {
-  e.preventDefault();
-  const body = {
-    label: $('sLabel').value.trim(),
-    outputEnabled: $('sEnabled').checked,
-    ndi: { enabled: $('sNdi').checked, name: $('sNdiName').value.trim() },
-    omt: { enabled: $('sOmt').checked, name: $('sOmtName').value.trim() },
-    output: {
-      mode: $('sMode').value, keyMode: keyModeNow(), fillDevice: $('sFill').value, keyDevice: keyModeNow() === 'dual' ? $('sKey').value : '',
-      premultiplied: $('sPremul').checked, keyerLevel: +$('sLevel').value,
-    },
-  };
-  $('sErr').textContent = '';
-  $('sApply').disabled = true;
-  try {
-    await api('PUT', `api/channels/${state.channel}/settings`, body);
-    $('settings').close();
-    toast(body.outputEnabled || body.ndi.enabled || body.omt.enabled ? 'Output on' : 'Settings saved, output off');
-  } catch (err) {
-    $('sErr').textContent = err.message;
-  } finally {
-    $('sApply').disabled = false;
-  }
-  await loadDevices();
-  refresh();
 }
 
 // ---------- wiring ----------
@@ -670,33 +589,11 @@ function init() {
     try { await api('POST', `api/channels/${state.channel}/clear`, {}); } catch (e) { toast(e.message, true); }
     refresh();
   });
-  $('settingsBtn').addEventListener('click', openSettings);
+  $('settingsBtn').addEventListener('click', (e) => { e.preventDefault(); location.href = `settings.html?channel=${state.channel}`; });
   $('copyUrlBtn').addEventListener('click', copyOutputUrl);
   $('snapBtn').addEventListener('click', takeSnapshot);
   $('snapClear').addEventListener('click', async () => { if (confirm('Delete all saved snapshots?')) { await snapTx('readwrite', (s) => s.clear()); loadSnaps(); } });
   loadSnaps();
-  $('setForm').addEventListener('change', syncSettingsForm);
-  $('sLevel').addEventListener('input', () => { $('sLevelOut').textContent = $('sLevel').value; });
-  $('sApply').addEventListener('click', applySettings);
-  $('sAddCh').addEventListener('click', async () => {
-    try {
-      const c = await api('POST', 'api/channels', {});
-      state.channel = c.id;
-      $('settings').close();
-      await refresh();
-      openSettings();
-    } catch (e) { $('sErr').textContent = e.message; }
-  });
-  $('sDelCh').addEventListener('click', async () => {
-    const c = chan();
-    if (!c || !confirm(`Remove ${c.label}? Its output stops and its graphics are cleared.`)) return;
-    try {
-      await api('DELETE', `api/channels/${c.id}`);
-      $('settings').close();
-      state.channel = 0;
-      refresh();
-    } catch (e) { $('sErr').textContent = e.message; }
-  });
 
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); loadGraphics(); } });
   loadDevices().then(refresh);

@@ -149,6 +149,7 @@ The DeckLink SDK and CEF are not part of this repository; download them yourself
 | GET | `/api/devices` | DeckLink outputs, connectors, whether another program is using them; video formats |
 | GET | `/api/graphics` | library |
 | POST | `/api/graphics?name=file.zip` | the zip as the request body |
+| POST | `/api/pages` | add a web page (URL) as a graphic: `{name, url, width, height, x, y, scale, transition: fade\|cut, reloadMinutes, fields}`. `{{field}}` in the url is filled from `fields` (name -> default). The same name replaces the earlier page. It then loads like any graphic (`graphicId` from `/api/graphics`, `kind: "page"`) |
 | DELETE | `/api/graphics/<package>` | |
 | POST | `/api/channels` | add a channel |
 | PUT | `/api/channels/<n>/settings` | `{label, outputEnabled, ndi:{enabled, name}, omt:{enabled, name}, output:{mode, keyMode: dual\|keyer\|fill, fillDevice, keyDevice, premultiplied, keyerLevel}}` |
@@ -213,3 +214,14 @@ WebKeyer is free software under the [GNU General Public License v3.0 or later](L
 The packages it builds bundle the Chromium Embedded Framework (BSD licence) and Chromium (see the CREDITS file shipped
 with them), and the DeckLink API dispatch code from the Blackmagic DeckLink SDK under Blackmagic's SDK licence.
 DeckLink and Desktop Video are trademarks of Blackmagic Design; WebKeyer is not affiliated with Blackmagic Design or the EBU.
+
+## Web pages as graphics
+
+`POST /api/pages` (or **Add page** on the control page) turns a web address into a library entry. It loads, takes,
+updates and clears like any graphic, on any layer, and goes out on SDI, NDI and OMT with the rest.
+
+- The page runs in an iframe on its layer, 1920x1080 unless you set width, height, x, y and scale (all editable per load).
+- **Take** fades it in, **Clear/stop** fades it out (transition `cut` switches instantly).
+- **Update** changes the fields: if the address changes (the `url` field, or a `{{field}}` in it) the page reloads; otherwise the page gets `postMessage({type:"wk-update", data})`. Custom action `reload` reloads; any other id arrives as `postMessage({type:"wk-action", id, payload})`.
+- Pages that want a transparent key must have a transparent background (no background on `html`/`body`).
+- Sites that forbid being shown in a frame (`X-Frame-Options` / CSP `frame-ancestors`, e.g. google.com) show a "blocked" icon instead of the page; this cannot be worked around from inside WebKeyer.

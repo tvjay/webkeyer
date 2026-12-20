@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebKeyer API</title>
+<link rel="icon" href="favicon.svg">
+<style>
+:root { --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a2f3a; --text:#e6e8ec; --muted:#8b93a3;
+  --accent:#3e63dd; --red:#e5484d; --green:#30a46c; --amber:#f5a524; font-size:15px; }
+* { box-sizing:border-box; }
+html { scroll-behavior:smooth; scroll-padding-top:70px; }
+body { margin:0; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; line-height:1.55; }
+a { color:#8da4ff; }
+header { position:sticky; top:0; z-index:10; display:flex; align-items:center; gap:16px; padding:10px 20px; background:var(--panel); border-bottom:1px solid var(--line); }
+header h1 { font-size:17px; margin:0; }
+header .sp { flex:1; }
+header a.btn { text-decoration:none; color:var(--text); background:var(--panel2); border:1px solid var(--line); border-radius:6px; padding:5px 12px; font-size:13px; }
+.wrap { display:grid; grid-template-columns:230px minmax(0,1fr); max-width:1200px; margin:0 auto; }
+nav { position:sticky; top:52px; align-self:start; height:calc(100vh - 52px); overflow:auto; padding:18px 12px 18px 20px; font-size:13.5px; }
+nav a { display:block; color:var(--muted); text-decoration:none; padding:3px 8px; border-radius:5px; }
+nav a:hover { color:var(--text); background:var(--panel2); }
+nav h4 { margin:14px 8px 4px; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }
+main { padding:24px 28px 80px; min-width:0; }
+h2 { font-size:22px; margin:44px 0 10px; padding-top:8px; border-top:1px solid var(--line); }
+h2:first-child { margin-top:0; border:0; }
+h3 { font-size:15px; margin:0; }
+p { margin:8px 0; }
+code { font-family:ui-monospace,Consolas,Menlo,monospace; font-size:.9em; background:var(--panel2); padding:1px 5px; border-radius:4px; }
+pre { position:relative; margin:10px 0; padding:12px 14px; background:#0b0d11; border:1px solid var(--line); border-radius:8px; overflow:auto; font:13px/1.5 ui-monospace,Consolas,Menlo,monospace; }
+pre code { background:none; padding:0; font-size:inherit; }
+pre button.copy { position:absolute; top:6px; right:6px; font-size:11px; background:var(--panel2); color:var(--muted); border:1px solid var(--line); border-radius:5px; padding:2px 8px; cursor:pointer; }
+pre button.copy:hover { color:var(--text); }
+.lead { font-size:16px; color:#c9cdd6; }
+.note { border-left:3px solid var(--amber); background:var(--panel); padding:8px 14px; border-radius:0 8px 8px 0; margin:12px 0; }
+.tip { border-left-color:var(--green); }
+.steps { counter-reset:s; list-style:none; padding:0; }
+.steps > li { counter-increment:s; position:relative; padding:0 0 14px 40px; }
+.steps > li::before { content:counter(s); position:absolute; left:0; top:0; width:26px; height:26px; border-radius:50%; background:var(--accent); display:grid; place-items:center; font-weight:600; font-size:13px; }
+.ep { background:var(--panel); border:1px solid var(--line); border-radius:8px; margin:10px 0; }
+.ep > summary { display:flex; align-items:center; gap:10px; padding:9px 12px; cursor:pointer; list-style:none; }
+.ep > summary::-webkit-details-marker { display:none; }
+.ep > summary .d { color:var(--muted); font-size:13px; margin-left:auto; text-align:right; }
+.ep[open] > summary { border-bottom:1px solid var(--line); }
+.ep .body { padding:4px 14px 12px; }
+.m { font:600 11.5px ui-monospace,Consolas,monospace; padding:2px 7px; border-radius:4px; min-width:52px; text-align:center; color:#fff; }
+.GET { background:#2f7d57; } .POST { background:var(--accent); } .PUT { background:#b7791f; } .DELETE { background:#b3373b; }
+.path { font:13.5px ui-monospace,Consolas,monospace; word-break:break-all; }
+.path i { color:var(--amber); font-style:normal; }
+table { border-collapse:collapse; width:100%; margin:8px 0; font-size:13.5px; }
+th,td { text-align:left; padding:5px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+th { color:var(--muted); font-weight:500; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+.try { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; }
+.try .row { display:flex; gap:8px; }
+.try select, .try input, .try textarea { background:#0b0d11; border:1px solid var(--line); border-radius:6px; padding:7px 9px; color:var(--text); font:13.5px ui-monospace,Consolas,monospace; }
+.try input { flex:1; min-width:0; }
+.try textarea { width:100%; height:110px; margin-top:8px; resize:vertical; }
+.try button { background:var(--accent); border:0; color:#fff; border-radius:6px; padding:7px 18px; cursor:pointer; font-weight:600; }
+.try .presets { margin:10px 0 0; display:flex; flex-wrap:wrap; gap:6px; }
+.try .presets button { background:var(--panel2); border:1px solid var(--line); color:var(--text); font-weight:400; font-size:12.5px; padding:3px 10px; border-radius:99px; }
+#tryOut { max-height:340px; }
+.stat { font-size:12.5px; color:var(--muted); margin-top:6px; }
+.ok { color:#5fd49a; } .bad { color:#ff9592; }
+@media (max-width:820px) { .wrap { display:block; } nav { display:none; } main { padding:18px 14px 60px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>WebKeyer API</h1>
+  <span class="sp"></span>
+  <a class="btn" href="/">Control page</a>
+</header>
+<div class="wrap">
+<nav>
+  <h4>Learn</h4>
+  <a href="#overview">Overview</a>
+  <a href="#quickstart">Quick start</a>
+  <a href="#concepts">Channels, layers, graphics</a>
+  <a href="#lifecycle">Lifecycle of a graphic</a>
+  <a href="#get">Button boxes (GET)</a>
+  <a href="#names">Layer names</a>
+  <a href="#try">Try it</a>
+  <h4>Reference</h4>
+  <a href="#r-system">System</a>
+  <a href="#r-graphics">Graphics</a>
+  <a href="#r-audio">Audio</a>
+  <a href="#r-channels">Channels</a>
+  <a href="#r-layers">Layers</a>
+  <a href="#r-preview">Preview and mirror</a>
+  <h4>More</h4>
+  <a href="#errors">Errors</a>
+  <a href="#recipes">Recipes</a>
+</nav>
+<main>
+
+<h2 id="overview">Overview</h2>
+<p class="lead">WebKeyer has a plain HTTP API. Everything the control page does, your own software can do: load a graphic, change its text, bring it on air, take it off. Requests and answers are JSON.</p>
+<p>The base URL is the same server that shows this page: <code class="base">http://your-server:8400</code>. There is no API key. If basic auth is turned on in <code>/etc/webkeyer/config.json</code>, send the same user name and password with each request (<code>curl -u user:pass</code>).</p>
+<ul>
+  <li>Bodies are JSON. Send <code>Content-Type: application/json</code> (the server also accepts a bare body).</li>
+  <li>Successful answers carry <code>"ok": true</code>. Errors carry an <code>error</code> message and an HTTP status (see <a href="#errors">Errors</a>).</li>
+  <li>Channels, layers and graphics are all addressed in the URL: <code>/api/channels/1/layers/2/on</code>.</li>
+</ul>
+
+<h2 id="quickstart">Quick start</h2>
+<p>Put a name on screen in four calls. Replace <code class="base">http://your-server:8400</code> with your server (this page fills it in for you in the examples).</p>
+<ol class="steps">
+<li><b>Find the graphic's id.</b> Upload packages on the control page (or see <a href="#r-graphics">Graphics</a>), then list them:
+<pre><code>curl $BASE/api/graphics</code></pre>
+Each entry has an <code>id</code>. Use it as <code>graphicId</code> below.</li>
+<li><b>Load it onto layer 1 of channel 1.</b> Loaded means cued: nothing is on air yet.
+<pre><code>curl -X POST $BASE/api/channels/1/layers/1/load \
+  -d '{"graphicId":"&lt;id&gt;","data":{"headline":"Alex Morgan"}}'</code></pre></li>
+<li><b>Bring it on air.</b>
+<pre><code>curl -X POST $BASE/api/channels/1/layers/1/on</code></pre></li>
+<li><b>Take it off.</b>
+<pre><code>curl -X POST $BASE/api/channels/1/layers/1/off</code></pre></li>
+</ol>
+<p>To see which fields a graphic has, ask the layer: <code>GET /api/channels/1/layers/1</code> returns the current values plus the field <code>schema</code> and any <code>customActions</code>.</p>
+
+<h2 id="concepts">Channels, layers, graphics</h2>
+<table>
+<tr><th>Thing</th><th>What it is</th></tr>
+<tr><td><b>Graphic</b></td><td>An OGraf package (a .zip) in the library. Has an <code>id</code>, a field schema and optional custom actions. Shared by all channels.</td></tr>
+<tr><td><b>Channel</b></td><td>One video picture and its outputs (SDI fill and key, NDI, OMT, browser source). Numbered from 1. Add or remove them with the API.</td></tr>
+<tr><td><b>Layer</b></td><td>A slot on a channel that holds one graphic. Numbered 0 to 99; a higher number is in front. A layer can also have a <a href="#names">name</a>.</td></tr>
+</table>
+<p>The picture a channel sends out is all its layers stacked together on a transparent background, so lower thirds, bugs and tickers can sit on different layers and be controlled separately.</p>
+
+<h2 id="lifecycle">Lifecycle of a graphic</h2>
+<p>A layer moves through a few states, shown as <code>state</code> in the layer JSON.</p>
+<pre><code>(empty) --load--> loaded --on / play--> playing --off / stop--> stopped
+                     ^                      |                       |
+                     |                      +--update (change fields while on air)
+                     +---------------- on brings it back ----------+
+(any state) --clear--> empty</code></pre>
+<table>
+<tr><th>Call</th><th>Use it for</th></tr>
+<tr><td><code>load</code></td><td>Put a graphic on a layer and set its first field values. Cued only, unless you pass <code>"play": true</code>.</td></tr>
+<tr><td><code>on</code> / <code>off</code></td><td>The simple pair. <code>on</code> optionally changes fields, then animates in. <code>off</code> animates out but keeps the graphic loaded. Both are safe to repeat: calling <code>on</code> for a graphic already on air does nothing more.</td></tr>
+<tr><td><code>update</code></td><td>Change only the fields you send, live. <code>"play": true</code> also brings it in.</td></tr>
+<tr><td><code>play</code></td><td>Step through a multi-step graphic (<code>delta</code>, <code>goto</code>). On a one-step graphic, same as <code>on</code>.</td></tr>
+<tr><td><code>stop</code></td><td>Animate out (OGraf stop). Mostly the same as <code>off</code>; <code>off</code> is friendlier for button boxes because it is idempotent.</td></tr>
+<tr><td><code>custom</code></td><td>Fire a custom action the graphic defines.</td></tr>
+<tr><td><code>clear</code></td><td>Remove the graphic from the layer entirely.</td></tr>
+</table>
+<p>Add <code>"skipAnimation": true</code> to <code>on</code>, <code>off</code>, <code>update</code>, <code>play</code> or <code>stop</code> to jump straight to the end state with no animation.</p>
+<p class="note"><b>Typical lower third:</b> <code>load</code> once, then <code>on</code> with the first name, <code>update</code> for the next name while it is on air, <code>off</code> when done.</p>
+
+<h2 id="get">Button boxes: driving a layer with GET</h2>
+<p>Companion, Stream Deck and a plain browser address bar can only make GET requests with no body. Every layer action except <code>load</code> and <code>name</code> also works as GET, with the fields in the query string.</p>
+<pre><code>GET /api/channels/1/layers/1/update?headline=Alex%20Morgan     change one field
+GET /api/channels/1/layers/1/on?headline=Alex%20Morgan         set it and bring layer 1 on air
+GET /api/channels/1/layers/1/off                               take layer 1 off air</code></pre>
+<ul>
+  <li><code>play</code>, <code>skipAnimation</code>, <code>delta</code> and <code>goto</code> are options. Every other parameter is a field of the graphic. If a field has one of those names, write it as <code>data.&lt;field&gt;</code>.</li>
+  <li>Values are typed by the graphic's schema, so <code>?size=48</code> becomes a number and <code>?visible=true</code> a boolean. Everything else stays text. A flag with no value (<code>?play</code>) counts as true.</li>
+</ul>
+
+<h2 id="names">Layer names</h2>
+<p>Numbers are easy to mix up on a busy show. Give a layer a name once and use it in any URL in place of the number (case does not matter).</p>
+<pre><code>curl -X POST $BASE/api/channels/1/layers/1/name -d '{"name":"lowerthird"}'
+curl $BASE/api/channels/1/layers/lowerthird/on?headline=Alex%20Morgan</code></pre>
+<ul>
+  <li>1 to 32 letters, digits, <code>-</code> or <code>_</code>, and not only digits. An empty name removes it.</li>
+  <li>A name belongs to one layer on one channel. Reusing it moves it.</li>
+  <li><code>load</code> also takes <code>"layerName"</code>, so naming and loading is one call.</li>
+  <li>Names survive restarts, even while the layer is empty (the graphic itself does not).</li>
+  <li>See what is in use: <code>GET /api/channels/1/layers/names</code>.</li>
+</ul>
+
+<h2 id="try">Try it</h2>
+<p>Send a real request to this server. It will change what is on air, so pick a channel that is not live.</p>
+<div class="try">
+  <div class="row">
+    <select id="tMethod"><option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option></select>
+    <input id="tPath" value="/api/health" spellcheck="false" aria-label="Path">
+    <button id="tSend">Send</button>
+  </div>
+  <textarea id="tBody" spellcheck="false" placeholder="JSON body (for POST and PUT)"></textarea>
+  <div class="presets" id="tPresets"></div>
+  <div class="stat" id="tStat"></div>
+  <pre id="tryOut"><code>Press Send.</code></pre>
+</div>
+
+<h2 id="r-system">System</h2>
+<details class="ep" open><summary><span class="m GET">GET</span><span class="path">/api/health</span><span class="d">for monitoring</span></summary><div class="body">
+<p>Short status: <code>ok</code>, the version, and for each channel its output state and what is on air. Cheap to poll.</p>
+<pre><code>curl $BASE/api/health</code></pre></div></details>
+<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/status</span><span class="d">everything</span></summary><div class="body">
+<p>The app name and version, server host name, <code>maxChannels</code>, <code>maxUploadMB</code>, and every channel with its settings, output status and layers. It also carries diagnostics the control page does not show: <code>output.frames</code>, <code>late</code>, <code>dropped</code>, <code>frameWorkUs</code> (time to prepare an output frame), <code>resyncs</code>, <code>pixelFormat</code> and <code>paints</code> (frames Chromium has drawn).</p></div></details>
+<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/devices</span><span class="d">DeckLink inputs and outputs</span></summary><div class="body">
+<p>The DeckLink outputs and connectors, whether another program is using them, and the video formats on offer. Use it to find the <code>fillDevice</code> and <code>keyDevice</code> values for channel settings.</p></div></details>
+
+<h2 id="r-graphics">Graphics</h2>
+<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/graphics</span><span class="d">the library</span></summary><div class="body">
+<p>Every graphic in the library with its <code>id</code>, name, field schema, custom actions and step count.</p></div></details>
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/graphics?name=<i>file.zip</i></span><span class="d">upload</span></summary><div class="body">
+<p>Send the .zip as the raw request body. One zip may hold several graphics. Answers <code>{"ok":true,"added":[...]}</code>.</p>
+<pre><code>curl -X POST --data-binary @lower-third.zip "$BASE/api/graphics?name=lower-third.zip"</code></pre>
+<p class="note">Uploaded graphics run as JavaScript on the server. Only let trusted people upload, and turn on basic auth on shared networks.</p></div></details>
+<details class="ep"><summary><span class="m DELETE">DELETE</span><span class="path">/api/graphics/<i>package</i></span><span class="d">remove a package</span></summary><div class="body">
+<p>Removes an uploaded package from the library. 404 if there is no such package.</p></div></details>
+
+<h2 id="r-audio">Audio</h2>
+<p>Sounds that a layer can play when it comes in or goes out. They are embedded in the SDI fill output and sent with NDI and OMT. Select them per layer with the <code>audio</code> field of <code>load</code>.</p>
+<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/audio</span><span class="d">list sounds</span></summary><div class="body"></div></details>
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/audio?name=<i>whoosh.wav</i></span><span class="d">upload a sound</span></summary><div class="body">
+<p>Raw file as the request body. Names may use letters, digits, space and <code>. _ - ( )</code> and must end in <code>.wav .mp3 .ogg .opus .flac .m4a</code> or <code>.aac</code>.</p></div></details>
+<details class="ep"><summary><span class="m DELETE">DELETE</span><span class="path">/api/audio/<i>name</i></span><span class="d">remove a sound</span></summary><div class="body"></div></details>
+
+<h2 id="r-channels">Channels</h2>
+<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels</span><span class="d">all channels</span></summary><div class="body"></div></details>
+<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels/<i>n</i></span><span class="d">one channel</span></summary><div class="body">
+<p>Settings, output status and layers for channel <code>n</code>. 404 if it does not exist.</p></div></details>
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels</span><span class="d">add a channel</span></summary><div class="body">
+<p>Creates the lowest free channel number. 409 once <code>maxChannels</code> (config file) is reached.</p></div></details>
+<details class="ep"><summary><span class="m DELETE">DELETE</span><span class="path">/api/channels/<i>n</i></span><span class="d">remove a channel</span></summary><div class="body">
+<p>Stops its outputs and removes it, with its layer names. The last channel cannot be removed (409).</p></div></details>
+<details class="ep"><summary><span class="m PUT">PUT</span><span class="path">/api/channels/<i>n</i>/settings</span><span class="d">outputs and label</span></summary><div class="body">
+<p>Send the whole settings object. Fields:</p>
+<table>
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td><code>label</code></td><td>Name shown on the tab.</td></tr>
+<tr><td><code>outputEnabled</code></td><td>Turn the SDI output on or off.</td></tr>
+<tr><td><code>ndi</code></td><td><code>{enabled, name}</code> NDI source with alpha.</td></tr>
+<tr><td><code>omt</code></td><td><code>{enabled, name}</code> OMT source with alpha.</td></tr>
+<tr><td><code>output.mode</code></td><td>Output mode.</td></tr>
+<tr><td><code>output.keyMode</code></td><td><code>dual</code> (fill and key on two SDI outputs), <code>keyer</code> (the card's internal keyer) or <code>fill</code> (fill only).</td></tr>
+<tr><td><code>output.fillDevice</code>, <code>keyDevice</code></td><td>DeckLink outputs from <code>/api/devices</code>.</td></tr>
+<tr><td><code>output.premultiplied</code></td><td>Send premultiplied alpha.</td></tr>
+<tr><td><code>output.keyerLevel</code></td><td>Keyer opacity when <code>keyMode</code> is <code>keyer</code>.</td></tr>
+</table>
+<p>Answers <code>{"ok":true,"channel":{...}}</code>, or <code>ok:false</code> with an <code>error</code> and status 409 if the hardware refused (for example an output that another program holds).</p></div></details>
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/clear</span><span class="d">clear every layer</span></summary><div class="body"></div></details>
+
+<h2 id="r-layers">Layers</h2>
+<p>In every URL below, <code><i>layer</i></code> is a number (0 to 99) or a <a href="#names">name</a>. Except for <code>load</code> and <code>name</code>, every action also answers GET with the query string, see <a href="#get">button boxes</a>.</p>
+<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels/<i>n</i>/layers</span><span class="d">every loaded layer</span></summary><div class="body">
+<p>An array. Each layer: <code>layer</code>, graphic, <code>data</code> (current field values), <code>state</code> (<code>loaded</code>, <code>playing</code>, <code>stopped</code>) and <code>layerName</code> if it has one.</p></div></details>
+<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i></span><span class="d">one layer + schema</span></summary><div class="body">
+<p>The same, plus the graphic's field <code>schema</code> and <code>customActions</code>. 404 if nothing is loaded there. This is the quickest way to learn a graphic's field names.</p></div></details>
+<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels/<i>n</i>/layers/names</span><span class="d">names in use</span></summary><div class="body">
+<p>An object mapping each name to its layer number.</p></div></details>
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i>/load</span><span class="d">cue a graphic</span></summary><div class="body">
+<table>
+<tr><th>Body field</th><th>Meaning</th></tr>
+<tr><td><code>graphicId</code></td><td>Required. From <code>/api/graphics</code>.</td></tr>
+<tr><td><code>data</code></td><td>Field values. Missing fields get the schema defaults.</td></tr>
+<tr><td><code>play</code></td><td><code>true</code> to bring it on air at once.</td></tr>
+<tr><td><code>layerName</code></td><td>Name the layer in the same call.</td></tr>
+<tr><td><code>audio</code></td><td><code>{in, out, volume, loop}</code>: a sound for when it comes in and goes out (file names from <code>/api/audio</code>), a volume, and whether the in sound loops until the graphic stops.</td></tr>
+</table>
+<p>Loading onto a layer that already has a graphic replaces it. POST only.</p>
+<pre><code>curl -X POST $BASE/api/channels/1/layers/10/load \
+  -d '{"graphicId":"&lt;id&gt;","data":{"headline":"Alex Morgan"},"play":true}'</code></pre></div></details>
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i>/on</span><span class="d">bring on air</span></summary><div class="body">
+<p>Body: <code>{data, skipAnimation}</code>. Applies the optional field changes, then brings the layer on air. Does nothing more if it is already on air.</p></div></details>
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i>/off</span><span class="d">take off air</span></summary><div class="body">
+<p>Body: <code>{skipAnimation}</code>. Animates out; the graphic stays loaded and <code>on</code> brings it back. Does nothing if it is not on air.</p></div></details>
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i>/update</span><span class="d">change fields</span></summary><div class="body">
+<p>Body: <code>{data, play, skipAnimation}</code>. Only the fields you send change. <code>"play": true</code> also brings it on air.</p></div></details>
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i>/play</span><span class="d">play or step</span></summary><div class="body">
+<p>Body: <code>{delta, goto, skipAnimation}</code>. Plays the graphic. For a multi-step graphic, calling it again goes to the next step; <code>delta</code> moves by a number of steps, <code>goto</code> jumps to a step.</p></div></details>
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i>/stop</span><span class="d">animate out</span></summary><div class="body">
+<p>Body: <code>{skipAnimation}</code>.</p></div></details>
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i>/custom</span><span class="d">custom action</span></summary><div class="body">
+<p>Body: <code>{id, payload}</code>. <code>id</code> is one of the layer's <code>customActions</code> (see <code>GET .../layers/&lt;layer&gt;</code>); <code>payload</code> is whatever that action expects.</p></div></details>
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i>/move</span><span class="d">change stacking order</span></summary><div class="body">
+<p>Body: <code>{"delta": 1}</code> moves the layer one place toward the front, <code>-1</code> toward the back, by swapping with its neighbour. Answers <code>moved:false</code> if there is nothing to swap with.</p></div></details>
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i>/name</span><span class="d">name a layer</span></summary><div class="body">
+<p>Body: <code>{"name":"lowerthird"}</code>. See <a href="#names">Layer names</a>. POST only.</p></div></details>
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i>/clear</span><span class="d">empty the layer</span></summary><div class="body"></div></details>
+<p>Most layer actions answer <code>{"ok":true,"result":...,"layer":{...}}</code> with the layer's new state.</p>
+
+<h2 id="r-preview">Preview and mirror</h2>
+<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels/<i>n</i>/preview?w=640</span><span class="d">raw picture</span></summary><div class="body">
+<p>The current frame as raw RGBA bytes with straight (not premultiplied) alpha, <code>w</code> pixels wide. The size comes back in the <code>X-Width</code> and <code>X-Height</code> headers. To poll cheaply, pass <code>&amp;since=&lt;X-Frame&gt;</code> from the last answer: while the picture is unchanged you get an empty body with <code>X-Unchanged: 1</code>. 503 before the first frame exists.</p></div></details>
+<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels/<i>n</i>/mirror?since=0&amp;epoch=</span><span class="d">browser-source feed</span></summary><div class="body">
+<p>The commands that rebuild the current picture. This feeds <code>output.html</code>; you normally do not call it yourself.</p></div></details>
+<p class="tip note"><b>OBS, vMix and other browser sources:</b> use <code class="base">http://your-server:8400</code><code>/output.html?channel=1</code> as a 1920x1080 browser source. It has a transparent background and mirrors what is on air (it needs the same sign-in if basic auth is on).</p>
+
+<h2 id="errors">Errors</h2>
+<p>An error answer looks like <code>{"error":"no such graphic: abc"}</code> with one of these statuses:</p>
+<table>
+<tr><th>Status</th><th>Usual cause</th></tr>
+<tr><td>400</td><td>Body is not valid JSON, a value has the wrong type, a bad layer name or audio file name, a layer number outside 0 to 99.</td></tr>
+<tr><td>404</td><td>No such channel, layer name, loaded layer, graphic, sound or action.</td></tr>
+<tr><td>405</td><td>Wrong method (<code>load</code> and <code>name</code> need POST).</td></tr>
+<tr><td>409</td><td>The renderer or hardware could not do it: a command failed, an output is busy, channel limit reached, last channel.</td></tr>
+<tr><td>503</td><td>No preview frame yet.</td></tr>
+</table>
+
+<h2 id="recipes">Recipes</h2>
+<h3>Lower third from a script (Python)</h3>
+<pre><code>import requests
+BASE = "http://your-server:8400"
+L = f"{BASE}/api/channels/1/layers/lowerthird"
+
+requests.post(f"{BASE}/api/channels/1/layers/1/load",
+              json={"graphicId": "&lt;id&gt;", "layerName": "lowerthird"})
+requests.post(f"{L}/on",     json={"data": {"headline": "Alex Morgan", "subhead": "Mayor"}})
+requests.post(f"{L}/update", json={"data": {"headline": "Sam Lee"}})   # next name, still on air
+requests.post(f"{L}/off")</code></pre>
+<h3>Stream Deck / Companion button</h3>
+<p>Use a generic HTTP GET action with the URL (spaces as <code>%20</code>):</p>
+<pre><code>http://your-server:8400/api/channels/1/layers/lowerthird/on?headline=Alex%20Morgan&amp;subhead=Mayor</code></pre>
+<h3>Clear the whole show</h3>
+<pre><code>curl -X POST $BASE/api/channels/1/clear</code></pre>
+<h3>Watch the system from monitoring</h3>
+<pre><code>curl -s $BASE/api/health</code></pre>
+<p>Alert when <code>ok</code> is not true or when a channel's output state is in error.</p>
+
+</main>
+</div>
+<script>
+(function () {
+  var base = /^https?:/.test(location.protocol) ? location.origin : 'http://your-server:8400';
+  // Fill in the real server address everywhere.
+  document.querySelectorAll('.base').forEach(function (e) { e.textContent = base; });
+  document.querySelectorAll('pre code').forEach(function (c) {
+    c.innerHTML = c.innerHTML.split('$BASE').join(base);
+    var pre = c.parentNode, b = document.createElement('button');
+    b.className = 'copy'; b.textContent = 'Copy';
+    b.onclick = function () {
+      navigator.clipboard.writeText(c.textContent).then(function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy'; }, 1200); });
+    };
+    pre.appendChild(b);
+  });
+
+  var presets = [
+    ['Health', 'GET', '/api/health', ''],
+    ['Graphics library', 'GET', '/api/graphics', ''],
+    ['All channels', 'GET', '/api/channels', ''],
+    ['Layers on channel 1', 'GET', '/api/channels/1/layers', ''],
+    ['Layer 1 + schema', 'GET', '/api/channels/1/layers/1', ''],
+    ['Layer 1 on', 'POST', '/api/channels/1/layers/1/on', '{}'],
+    ['Layer 1 off', 'POST', '/api/channels/1/layers/1/off', '{}'],
+    ['Name layer 1', 'POST', '/api/channels/1/layers/1/name', '{"name":"lowerthird"}'],
+    ['Load a graphic', 'POST', '/api/channels/1/layers/1/load', '{"graphicId":"<id from /api/graphics>","data":{}}']
+  ];
+  var m = document.getElementById('tMethod'), p = document.getElementById('tPath'), bd = document.getElementById('tBody'),
+      out = document.getElementById('tryOut').firstChild, stat = document.getElementById('tStat'), box = document.getElementById('tPresets');
+  presets.forEach(function (x) {
+    var b = document.createElement('button'); b.textContent = x[0];
+    b.onclick = function () { m.value = x[1]; p.value = x[2]; bd.value = x[3]; };
+    box.appendChild(b);
+  });
+  function send() {
+    var opt = { method: m.value, headers: {} }, t0 = performance.now();
+    if (m.value === 'POST' || m.value === 'PUT') { opt.body = bd.value; opt.headers['Content-Type'] = 'application/json'; }
+    stat.textContent = 'Sending...'; stat.className = 'stat';
+    fetch(p.value, opt).then(function (r) {
+      var ct = r.headers.get('content-type') || '';
+      return r.text().then(function (t) {
+        var ms = Math.round(performance.now() - t0);
+        stat.innerHTML = '<span class="' + (r.ok ? 'ok' : 'bad') + '">' + r.status + ' ' + (r.statusText || '') + '</span> · ' + ms + ' ms · ' + (ct || 'no content type');
+        if (/json/.test(ct)) { try { t = JSON.stringify(JSON.parse(t), null, 2); } catch (e) {} }
+        else if (t.length > 2000) t = t.slice(0, 2000) + '\n... (' + t.length + ' bytes, binary data not shown)';
+        out.textContent = t || '(empty answer)';
+      });
+    }).catch(function (e) { stat.innerHTML = '<span class="bad">Failed</span>'; out.textContent = String(e); });
+  }
+  document.getElementById('tSend').onclick = send;
+  p.addEventListener('keydown', function (e) { if (e.key === 'Enter') send(); });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebKeyer settings</title>
+<link rel="icon" href="favicon.svg">
+<style>
+:root { --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a2f3a; --text:#e6e8ec; --muted:#8b93a3;
+  --accent:#3e63dd; --red:#e5484d; --green:#30a46c; --amber:#f5a524; font-size:15px; }
+* { box-sizing:border-box; }
+html { scroll-behavior:smooth; scroll-padding-top:70px; }
+body { margin:0; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; line-height:1.55; }
+a { color:#8da4ff; }
+header { position:sticky; top:0; z-index:10; display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; padding:10px 20px; background:var(--panel); border-bottom:1px solid var(--line); }
+header h1 { font-size:17px; margin:0; }
+header .sp { flex:1; }
+.btn { display:inline-block; text-decoration:none; color:var(--text); background:var(--panel2); border:1px solid var(--line); border-radius:6px; padding:5px 12px; font-size:13px; cursor:pointer; font-family:inherit; }
+.btn:hover { border-color:#46506a; }
+.btn:disabled { opacity:.45; cursor:default; }
+.btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; padding:6px 20px; }
+.btn.danger { color:#ff9592; }
+.tabs { display:flex; gap:4px; flex-wrap:wrap; }
+.tabs a { text-decoration:none; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:4px 12px; font-size:13px; display:flex; gap:6px; align-items:center; }
+.tabs a.on { background:var(--panel2); border-color:var(--accent); }
+.dot { width:8px; height:8px; border-radius:50%; background:#555; display:inline-block; }
+.dot.run { background:var(--green); } .dot.err { background:var(--red); }
+.wrap { display:grid; grid-template-columns:230px minmax(0,1fr); max-width:1200px; margin:0 auto; }
+nav { position:sticky; top:52px; align-self:start; height:calc(100vh - 52px); overflow:auto; padding:18px 12px 18px 20px; font-size:13.5px; }
+nav a { display:block; color:var(--muted); text-decoration:none; padding:3px 8px; border-radius:5px; }
+nav a:hover { color:var(--text); background:var(--panel2); }
+nav h4 { margin:14px 8px 4px; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }
+main { padding:24px 28px 120px; min-width:0; max-width:820px; }
+h2 { font-size:22px; margin:44px 0 6px; padding-top:8px; border-top:1px solid var(--line); }
+h2:first-child { margin-top:0; border:0; }
+p { margin:8px 0; }
+.lead { font-size:15px; color:#c9cdd6; margin-bottom:16px; }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:6px 16px; margin:12px 0; }
+.field { display:grid; grid-template-columns:200px minmax(0,1fr); gap:4px 20px; padding:12px 0; border-bottom:1px solid var(--line); align-items:start; }
+.field:last-child { border-bottom:0; }
+.field > label, .field > .lbl { font-weight:600; font-size:14px; padding-top:6px; }
+.field .help { grid-column:2; color:var(--muted); font-size:12.5px; margin-top:-2px; }
+.field.wide { display:block; }
+input[type=text], select { width:100%; background:#0b0d11; border:1px solid var(--line); border-radius:6px; padding:7px 9px; color:var(--text); font:inherit; }
+input[type=text]:focus, select:focus { outline:0; border-color:var(--accent); }
+input[type=range] { width:70%; vertical-align:middle; accent-color:var(--accent); }
+.choice { display:block; padding:8px 12px; margin:0 0 6px; border:1px solid var(--line); border-radius:8px; cursor:pointer; background:#0b0d11; }
+.choice:has(input:checked) { border-color:var(--accent); background:#141a2e; }
+.choice small { display:block; color:var(--muted); font-size:12.5px; margin-left:22px; }
+.switch { display:flex; gap:10px; align-items:flex-start; cursor:pointer; padding-top:5px; }
+.switch input { margin-top:5px; accent-color:var(--accent); width:16px; height:16px; }
+.switch small { display:block; color:var(--muted); font-size:12.5px; }
+.pill { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; padding:2px 11px; border-radius:99px; background:var(--panel2); border:1px solid var(--line); margin:10px 0 2px; }
+.pill::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--muted); }
+.pill.ok::before { background:var(--green); } .pill.bad::before { background:var(--red); } .pill.bad { border-color:var(--red); color:#ff9592; }
+.note { font-size:13px; color:#ffd08a; margin:6px 0; }
+.note:empty, .err:empty { display:none; }
+.err { color:#ff9592; margin:6px 0; }
+code { font-family:ui-monospace,Consolas,Menlo,monospace; font-size:.9em; background:var(--panel2); padding:1px 5px; border-radius:4px; }
+.urlrow { display:flex; gap:8px; }
+.urlrow input { flex:1; font-family:ui-monospace,Consolas,monospace; font-size:13px; }
+.savebar { position:fixed; left:0; right:0; bottom:0; z-index:9; background:var(--panel); border-top:1px solid var(--line); padding:10px 20px; }
+.savebar .in { max-width:1200px; margin:0 auto; padding-left:230px; display:flex; gap:10px; align-items:center; }
+.savebar .msg { color:var(--muted); font-size:13px; }
+.toast { position:fixed; bottom:70px; left:50%; transform:translateX(-50%); background:var(--panel2); border:1px solid var(--line); padding:8px 14px; border-radius:8px; opacity:0; transition:opacity .2s; pointer-events:none; max-width:80vw; z-index:20; }
+.toast.show { opacity:1; } .toast.bad { border-color:var(--red); color:#ff9592; }
+[hidden] { display:none !important; }
+@media (max-width:820px) { .wrap { display:block; } nav { display:none; } main { padding:18px 14px 120px; } .field { display:block; } .savebar .in { padding-left:0; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>WebKeyer settings</h1>
+  <div class="tabs" id="tabs" role="navigation" aria-label="Channels"></div>
+  <span class="sp"></span>
+  <a class="btn" href="api.html">API</a>
+  <a class="btn" href="/">Control page</a>
+</header>
+<div class="wrap">
+<nav>
+  <h4>This channel</h4>
+  <a href="#channel">Channel</a>
+  <a href="#sdi">SDI output</a>
+  <a href="#ndi">NDI</a>
+  <a href="#omt">OMT</a>
+  <a href="#browser">Browser source</a>
+  <h4>Server</h4>
+  <a href="#channels">Channels</a>
+</nav>
+<main>
+<form id="form" autocomplete="off">
+
+<h2 id="channel">Channel</h2>
+<p class="lead">A channel is one picture with its own layers and outputs. Changes apply when you press <b>Save</b>.</p>
+<div class="card">
+  <div class="field"><label for="sLabel">Channel name</label><input type="text" id="sLabel" placeholder="Keyer 1"><div class="help">Shown on the tab in the control page.</div></div>
+</div>
+
+<h2 id="sdi">SDI output</h2>
+<p class="lead">Send the picture to DeckLink connectors as fill and key.</p>
+<span class="pill" id="sdiStat">Output</span>
+<div class="card">
+  <div class="field"><label class="lbl" for="sEnabled">SDI output</label>
+    <label class="switch"><input type="checkbox" id="sEnabled"><span>Output on<small>Turns the DeckLink output for this channel on or off.</small></span></label></div>
+  <div class="field"><label for="sMode">Video format</label><select id="sMode"></select></div>
+  <div class="field"><span class="lbl">Key + fill</span><div>
+    <label class="choice"><input type="radio" name="keyMode" value="dual"> <b>Two outputs</b><small>Key on one SDI, fill on another. Works in any card profile.</small></label>
+    <label class="choice"><input type="radio" name="keyMode" value="keyer"> <b>Card keyer</b><small>DeckLink external keyer. Needs the full-duplex profile.</small></label>
+    <label class="choice"><input type="radio" name="keyMode" value="fill"> <b>Fill only</b><small>No key, graphics over black.</small></label>
+  </div></div>
+  <div class="field" id="fillRow"><label for="sFill" id="fillLbl">Fill output</label><select id="sFill"></select></div>
+  <div class="field" id="keyRow"><label for="sKey">Key output</label><select id="sKey"></select></div>
+  <div class="field" id="levelRow"><label for="sLevel">Keyer level</label><div><input type="range" id="sLevel" min="0" max="255"> <output id="sLevelOut"></output></div></div>
+  <div class="field"><span class="lbl">Alpha</span>
+    <label class="switch"><input type="checkbox" id="sPremul"><span>Premultiplied fill<small>Set the switcher's key to "pre-multiplied". Off sends straight fill.</small></span></label></div>
+</div>
+<p class="note" id="sNote"></p>
+
+<h2 id="ndi">NDI</h2>
+<p class="lead">One NDI source with alpha (key included). Independent of the SDI output.</p>
+<span class="pill" id="ndiStat">NDI</span>
+<div class="card">
+  <div class="field"><span class="lbl">NDI output</span><label class="switch"><input type="checkbox" id="sNdi"><span>NDI output on</span></label></div>
+  <div class="field"><label for="sNdiName">Source name</label><input type="text" id="sNdiName"></div>
+</div>
+<p class="note" id="sNdiNote"></p>
+
+<h2 id="omt">Open Media Transport</h2>
+<p class="lead">One OMT source with alpha (key included).</p>
+<span class="pill" id="omtStat">OMT</span>
+<div class="card">
+  <div class="field"><span class="lbl">OMT output</span><label class="switch"><input type="checkbox" id="sOmt"><span>OMT output on</span></label></div>
+  <div class="field"><label for="sOmtName">Source name</label><input type="text" id="sOmtName"></div>
+</div>
+
+<h2 id="browser">Browser source</h2>
+<p class="lead">For OBS, vMix and similar. Add it as a 1920x1080 browser source. It has a transparent background and mirrors what is on air.</p>
+<div class="card"><div class="field wide"><div class="urlrow"><input type="text" id="srcUrl" readonly><button type="button" class="btn" id="copyUrl">Copy</button></div></div></div>
+
+<h2 id="channels">Channels</h2>
+<p class="lead">Add another picture with its own outputs, or remove this one.</p>
+<div class="card"><div class="field wide" style="display:flex;gap:10px;flex-wrap:wrap">
+  <button type="button" class="btn" id="sAddCh">Add channel</button>
+  <button type="button" class="btn danger" id="sDelCh">Remove this channel</button>
+  <span class="help" style="color:var(--muted);font-size:12.5px;align-self:center" id="chInfo"></span>
+</div></div>
+
+</form>
+</main>
+</div>
+<div class="savebar"><div class="in">
+  <button type="button" class="btn primary" id="sApply">Save</button>
+  <a class="btn" href="/">Back</a>
+  <span class="msg" id="saveMsg"></span>
+  <span class="err" id="sErr"></span>
+</div></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const state = { status: null, devices: null, channel: +(new URLSearchParams(location.search).get('channel')) || 1, loaded: false };
+const chan = () => (state.status?.channels || []).find((c) => c.id === state.channel);
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') el.className = v; else if (k in el) el[k] = v; else el.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
+  return el;
+}
+let toastTimer;
+function toast(msg, bad) {
+  const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (bad ? ' bad' : '');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = 'toast'; }, bad ? 6000 : 2500);
+}
+async function api(method, url, body) {
+  const opt = { method, headers: {} };
+  if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
+  const r = await fetch(url, opt), text = await r.text();
+  let j = null; try { j = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
+  if (!r.ok || (j && j.ok === false)) throw new Error((j && j.error) || `${r.status} ${r.statusText}`);
+  return j;
+}
+
+function deviceOptions(sel, current, role) {
+  const devs = (state.devices?.devices || []).filter((d) => d.canOutput), keyer = role === 'keyer';
+  const opts = [h('option', { value: '' }, '(choose)')];
+  for (const d of devs) {
+    const mineElsewhere = d.mine && d.mine.channel !== state.channel;
+    let note = '', disabled = false;
+    if (mineElsewhere) { note = ` (keyer ${d.mine.channel})`; disabled = true; }
+    else if (d.busyPlayback && !d.mine) { note = ' (output busy: another program)'; disabled = true; }
+    else if (d.busyCapture && d.duplex !== 'full') { note = ' (used as an input by another program)'; disabled = true; }
+    else if (d.busyCapture) note = ' (its input is in use; the output side is free)';
+    if (keyer && !d.externalKeying) { note = ' (no card keyer in this profile)'; disabled = true; }
+    const where = keyer && d.keySdi ? `SDI ${d.sdi} fill + SDI ${d.keySdi} key` : `SDI ${d.sdi}`;
+    opts.push(h('option', { value: d.id, selected: d.id === current, disabled: disabled && d.id !== current }, `${where} · ${d.name}${note}`));
+  }
+  sel.replaceChildren(...opts);
+}
+const keyModeNow = () => (document.querySelector('input[name=keyMode]:checked') || {}).value || 'dual';
+
+function syncForm() {
+  const km = keyModeNow(), st = chan()?.settings.output || {};
+  deviceOptions($('sFill'), $('sFill').value || st.fillDevice, km === 'keyer' ? 'keyer' : 'fill');
+  deviceOptions($('sKey'), $('sKey').value || st.keyDevice, 'key');
+  $('fillLbl').textContent = km === 'keyer' ? 'Keyer output' : 'Fill output';
+  $('keyRow').hidden = km !== 'dual';
+  $('levelRow').hidden = km !== 'keyer';
+  $('sLevelOut').textContent = $('sLevel').value;
+  const devs = state.devices?.devices || [];
+  let note = '';
+  if (km === 'keyer' && !devs.some((d) => d.externalKeying))
+    note = 'No output offers the card keyer in the current profile. On a DeckLink Quad 2 it needs the 4 × full-duplex profile (Blackmagic Desktop Video Setup), which changes every connector on the card. "Two outputs" works in any profile.';
+  if (km === 'dual') {
+    const f = devs.find((d) => d.id === $('sFill').value), k = devs.find((d) => d.id === $('sKey').value);
+    if (f && k && f.cardId !== k.cardId) note = 'Key and fill are on different cards: they are only in step if both cards are locked to the same reference.';
+  }
+  $('sNote').textContent = note;
+}
+
+function setPill(el, running, enabled, err, label) {
+  el.className = 'pill ' + (running ? 'ok' : (enabled && err ? 'bad' : ''));
+  el.textContent = running ? `${label} running` : enabled ? `${label} not running${err ? ': ' + err : ''}` : `${label} off`;
+}
+// Live status only; never touches what the person is typing.
+function renderStatus() {
+  const c = chan(); if (!c) return;
+  const s = c.settings;
+  setPill($('sdiStat'), c.output.running, s.outputEnabled, c.output.error, 'SDI output');
+  setPill($('ndiStat'), c.ndi?.running, s.ndi?.enabled, c.ndi?.error, 'NDI');
+  setPill($('omtStat'), c.omt?.running, s.omt?.enabled, c.omt?.error, 'OMT');
+  const tabs = state.status.channels.map((x) => h('a', { href: `?channel=${x.id}`, class: x.id === state.channel ? 'on' : '' },
+    h('span', { class: 'dot ' + (x.output.running ? 'run' : x.settings.outputEnabled ? 'err' : '') }), x.label));
+  $('tabs').replaceChildren(...tabs);
+}
+
+function fillForm() {
+  const c = chan(), s = c.settings;
+  $('sLabel').value = s.label || '';
+  $('sMode').replaceChildren(...(state.devices?.modes || []).map((m) => h('option', { value: m.name, selected: m.name === s.output.mode }, m.label)));
+  for (const r of document.querySelectorAll('input[name=keyMode]')) r.checked = r.value === s.output.keyMode;
+  $('sFill').value = ''; $('sKey').value = '';
+  deviceOptions($('sFill'), s.output.fillDevice, s.output.keyMode === 'keyer' ? 'keyer' : 'fill');
+  deviceOptions($('sKey'), s.output.keyDevice, 'key');
+  $('sLevel').value = s.output.keyerLevel ?? 255;
+  $('sPremul').checked = s.output.premultiplied !== false;
+  $('sEnabled').checked = !!s.outputEnabled;
+  $('sNdi').checked = !!s.ndi?.enabled;
+  $('sNdiName').value = s.ndi?.name || ''; $('sNdiName').placeholder = `WebKeyer ${s.label || c.id}`;
+  $('sNdiNote').textContent = c.ndi && c.ndi.available === false ? 'This build has no NDI support (build with NDI_SDK_DIR).' : '';
+  $('sOmt').checked = !!s.omt?.enabled;
+  $('sOmtName').value = s.omt?.name || ''; $('sOmtName').placeholder = `WebKeyer ${s.label || c.id}`;
+  $('srcUrl').value = new URL(`output.html?channel=${c.id}`, location.href).href;
+  $('sDelCh').disabled = state.status.channels.length <= 1;
+  $('sAddCh').disabled = state.status.channels.length >= state.status.maxChannels;
+  $('chInfo').textContent = `${state.status.channels.length} of ${state.status.maxChannels} channels in use.`;
+  document.title = `${s.label || 'Channel ' + c.id} · WebKeyer settings`;
+  syncForm();
+}
+
+async function refresh() {
+  try {
+    state.status = await api('GET', 'api/status');
+    if (!chan()) { state.channel = state.status.channels[0]?.id ?? 1; history.replaceState(null, '', `?channel=${state.channel}`); state.loaded = false; }
+    if (!state.loaded) { state.devices = await api('GET', 'api/devices'); fillForm(); state.loaded = true; }
+    renderStatus();
+  } catch (e) { $('saveMsg').textContent = `Server: ${e.message}`; }
+}
+
+async function save() {
+  const body = {
+    label: $('sLabel').value.trim(),
+    outputEnabled: $('sEnabled').checked,
+    ndi: { enabled: $('sNdi').checked, name: $('sNdiName').value.trim() },
+    omt: { enabled: $('sOmt').checked, name: $('sOmtName').value.trim() },
+    output: { mode: $('sMode').value, keyMode: keyModeNow(), fillDevice: $('sFill').value,
+      keyDevice: keyModeNow() === 'dual' ? $('sKey').value : '', premultiplied: $('sPremul').checked, keyerLevel: +$('sLevel').value },
+  };
+  $('sErr').textContent = ''; $('sApply').disabled = true;
+  try {
+    await api('PUT', `api/channels/${state.channel}/settings`, body);
+    toast(body.outputEnabled || body.ndi.enabled || body.omt.enabled ? 'Saved, output on' : 'Saved, output off');
+  } catch (e) { $('sErr').textContent = e.message; }
+  finally { $('sApply').disabled = false; }
+  state.devices = await api('GET', 'api/devices').catch(() => state.devices);
+  state.loaded = false; refresh();
+}
+
+$('form').addEventListener('change', syncForm);
+$('form').addEventListener('submit', (e) => e.preventDefault());
+$('sLevel').addEventListener('input', () => { $('sLevelOut').textContent = $('sLevel').value; });
+$('sApply').addEventListener('click', save);
+$('copyUrl').addEventListener('click', () => { $('srcUrl').select(); navigator.clipboard?.writeText($('srcUrl').value).then(() => toast('URL copied')); });
+$('sAddCh').addEventListener('click', async () => {
+  try { const c = await api('POST', 'api/channels', {}); location.search = `?channel=${c.id}`; } catch (e) { $('sErr').textContent = e.message; }
+});
+$('sDelCh').addEventListener('click', async () => {
+  const c = chan();
+  if (!c || !confirm(`Remove ${c.label}? Its output stops and its graphics are cleared.`)) return;
+  try { await api('DELETE', `api/channels/${c.id}`); location.search = ''; } catch (e) { $('sErr').textContent = e.message; }
+});
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

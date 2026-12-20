@@ -682,6 +682,23 @@ void setupRoutes(HttpServer& http) {
     fprintf(stderr, "graphics: uploaded %s (%zu graphic%s)\n", name.c_str(), added.size(), added.size() == 1 ? "" : "s");
     return HttpResponse::json(json{{"ok", true}, {"added", a}}.dump());
   });
+  // A web page (URL) as a graphic: {name, url, width?, height?, x?, y?, scale?, transition?, reloadMinutes?, fields?}.
+  // The same name replaces the earlier page. It then loads like any graphic (graphicId from /api/graphics).
+  http.route("POST", "/api/pages", [](const HttpRequest& r) {
+    json spec;
+    try {
+      spec = json::parse(r.body);
+    } catch (...) {
+      return HttpResponse::error(400, "send a JSON body {\"name\":\"...\",\"url\":\"https://...\"}");
+    }
+    std::vector<Graphic> added;
+    std::string err;
+    if (!gStore->addPage(spec, added, err)) return HttpResponse::error(400, err);
+    fprintf(stderr, "graphics: web page %s\n", added.empty() ? "?" : added[0].id.c_str());
+    json a = json::array();
+    for (auto& g : added) a.push_back(g.toJson());
+    return HttpResponse::json(json{{"ok", true}, {"added", a}}.dump());
+  });
   http.prefix("DELETE", "/api/graphics/", [](const HttpRequest& r) {
     std::string err;
     if (!gStore->removePackage(r.tail, err)) return HttpResponse::error(404, err);
