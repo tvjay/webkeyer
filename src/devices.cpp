@@ -16,6 +16,25 @@
 
 using json = nlohmann::ordered_json;
 
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+// The macOS DeckLink SDK hands out names as CFString; the rest of the code wants UTF-8.
+typedef CFStringRef WkSdkString;
+static std::string wkString(WkSdkString s) {
+  if (!s) return "";
+  CFIndex n = CFStringGetMaximumSizeForEncoding(CFStringGetLength(s), kCFStringEncodingUTF8) + 1;
+  std::string out(n, '\0');
+  if (!CFStringGetCString(s, out.data(), n, kCFStringEncodingUTF8)) return "";
+  out.resize(strlen(out.c_str()));
+  return out;
+}
+static void wkRelease(WkSdkString s) { if (s) CFRelease(s); }
+#else
+typedef const char* WkSdkString;
+static std::string wkString(WkSdkString s) { return s ? s : ""; }
+static void wkRelease(WkSdkString s) { if (s) free((void*)s); }
+#endif
+
 namespace {
 
 std::string fourcc(int64_t v) {
@@ -123,15 +142,15 @@ json listDeckLinkDevices() {
   IDeckLink* dl = nullptr;
   for (int i = 0; it->Next(&dl) == S_OK; ++i) {
     json d;
-    const char* name = nullptr;
-    const char* model = nullptr;
+    WkSdkString name = nullptr;
+    WkSdkString model = nullptr;
     dl->GetDisplayName(&name);
     dl->GetModelName(&model);
     d["index"] = i + 1;
-    d["name"] = name ? name : "DeckLink";
-    d["model"] = model ? model : "";
-    if (name) free((void*)name);
-    if (model) free((void*)model);
+    { std::string n = wkString(name); d["name"] = n.empty() ? "DeckLink" : n; }
+    d["model"] = wkString(model);
+    wkRelease(name);
+    wkRelease(model);
     IDeckLinkProfileAttributes* a = nullptr;
     int64_t pid = 0, grp = 0, sub = 0, nsub = 1, duplex = 0, io = 0;
     bool ext = false, intk = false;

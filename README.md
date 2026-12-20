@@ -146,6 +146,23 @@ Run a test copy without installing: `build/dist/webkeyer --port 8401 --state /tm
 
 The DeckLink SDK and CEF are not part of this repository; download them yourself under their own licences.
 
+## macOS (Apple silicon)
+
+WebKeyer also builds as a Mac app: the same control page and renderer, with SDI through a DeckLink card (Blackmagic
+Desktop Video installed) and an extra **Display** output, a full-screen window on any display or adapter (fill on one
+display, optionally the key as grey on a second). NDI and OMT are not built on macOS yet.
+
+Needs the Xcode command line tools, `brew install cmake nlohmann-json`, the DeckLink SDK (macOS) and a CEF
+"macosarm64 minimal" distribution:
+
+```
+DECKLINK_SDK_DIR="~/Downloads/Blackmagic DeckLink SDK 16.0" CEF_DIR=~/cef/current ./build-mac.sh   # build/mac/WebKeyer.app
+```
+
+The app has a Dock icon and a menu bar item (open the control page, output settings, quit). Settings and graphics
+live in `~/Library/Application Support/WebKeyer`. The bundle is ad-hoc signed; sign it with a Developer ID and notarize
+it before giving it to others. The web page listens on port 8400 on all interfaces: set an API key (Settings) on a shared network.
+
 ## HTTP API
 
 | Method | Path | Body / notes |

@@ -20,6 +20,13 @@
 #include <ctime>
 #include <exception>
 
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0  // macOS: SIGPIPE is ignored for the whole process (see listenTcp)
+#endif
+#ifndef SOCK_CLOEXEC
+#define SOCK_CLOEXEC 0
+#endif
+
 namespace {
 
 bool sendAll(int fd, const char* p, size_t n) {
@@ -189,6 +196,7 @@ bool HttpServer::listenTcp(const std::string& bindAddr, int port) {
   signal(SIGPIPE, SIG_IGN);
   int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
   if (fd < 0) return false;
+  fcntl(fd, F_SETFD, FD_CLOEXEC);
   int one = 1;
   setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
   sockaddr_in a{};
@@ -216,8 +224,12 @@ void HttpServer::acceptLoop(int lfd) {
     if (poll(&p, 1, 200) <= 0) continue;
     sockaddr_storage ss{};
     socklen_t sl = sizeof ss;
-    int fd = accept4(lfd, (sockaddr*)&ss, &sl, SOCK_CLOEXEC);
+    int fd = accept(lfd, (sockaddr*)&ss, &sl);
     if (fd < 0) continue;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+#ifdef __APPLE__
+    { int on = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on); }
+#endif
     std::string peer = "local";
     if (ss.ss_family == AF_INET) {
       char b[INET_ADDRSTRLEN];

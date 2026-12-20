@@ -28,6 +28,11 @@
 #include "graphics.h"
 #include "http_server.h"
 #include "include/cef_app.h"
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include "include/wrapper/cef_library_loader.h"
+#include "mac_app.h"
+#endif
 #include "util.h"
 
 #ifndef WEBKEYER_VERSION
@@ -174,12 +179,15 @@ json healthJson() {
     bool ndiRun = st["ndi"].value("running", false);
     bool omtOn = st["settings"]["omt"].value("enabled", false);
     bool omtRun = st["omt"].value("running", false);
-    if ((enabled && !running) || (ndiOn && !ndiRun) || (omtOn && !omtRun)) ok = false;
+    bool dispOn = st["settings"]["display"].value("enabled", false);
+    bool dispRun = st["display"].value("running", false);
+    if ((enabled && !running) || (ndiOn && !ndiRun) || (omtOn && !omtRun) || (dispOn && !dispRun)) ok = false;
     chans.push_back({{"id", std::to_string(c->id())},
                      {"label", st.value("label", "")},
                      {"output", running ? "running" : enabled ? "error" : "off"},
                      {"ndi", ndiRun ? "running" : ndiOn ? "error" : "off"},
                      {"omt", omtRun ? "running" : omtOn ? "error" : "off"},
+                     {"display", dispRun ? "running" : dispOn ? "error" : "off"},
                      {"error", st["output"].value("error", "")},
                      {"onAir", onAir}});
   }
@@ -200,7 +208,7 @@ json devicesJson() {
   }
   json modes = json::array();
   for (auto& m : videoModes()) modes.push_back({{"name", m.name}, {"label", m.label}, {"width", m.width}, {"height", m.height}});
-  return {{"devices", devs}, {"modes", modes}};
+  return {{"devices", devs}, {"displays", listDisplays()}, {"modes", modes}};
 }
 
 // ---- sound library (files a layer can play when it goes in or out) ----
@@ -581,6 +589,7 @@ HttpResponse channelsHandler(const HttpRequest& r) {
       s.outputEnabled = false;
       s.ndi.enabled = false;
       s.omt.enabled = false;
+      s.display.enabled = false;
       std::string err;
       ch->apply(s, err);
       postToUi([ch] { ch->closeBrowser(); });
@@ -918,6 +927,16 @@ class WkApp : public CefApp, public CefBrowserProcessHandler {
     if (!processType.empty()) return;
     // Headless server: no display. WebGL (OGraf shader backgrounds need WebGL 2) runs on the CPU
     // through ANGLE + SwiftShader unless "gpu" is set; the GPU may be shared with other software.
+#ifdef __APPLE__
+    // macOS: ANGLE runs on Metal; no ozone layer. "gpu": false still falls back to SwiftShader.
+    if (!gCfg.gpu) {
+      cl->AppendSwitchWithValue("use-angle", "swiftshader");
+      cl->AppendSwitch("enable-unsafe-swiftshader");
+    } else {
+      cl->AppendSwitchWithValue("use-angle", "metal");
+    }
+    cl->AppendSwitch("use-mock-keychain");
+#else
     cl->AppendSwitchWithValue("ozone-platform", "headless");
     if (!gCfg.gpu) {
       cl->AppendSwitchWithValue("use-angle", "swiftshader");
@@ -925,6 +944,7 @@ class WkApp : public CefApp, public CefBrowserProcessHandler {
     } else {
       cl->AppendSwitchWithValue("use-angle", "vulkan");
     }
+#endif
     cl->AppendSwitch("ignore-gpu-blocklist");
     cl->AppendSwitch("disable-background-timer-throttling");
     cl->AppendSwitch("disable-renderer-backgrounding");
@@ -959,13 +979,37 @@ void usage() {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+#ifdef __APPLE__
+  // The CEF framework is inside the app bundle (Contents/Frameworks), loaded at run time.
+  CefScopedLibraryLoader libraryLoader;
+  if (!libraryLoader.LoadInMain()) {
+    fprintf(stderr, "cannot load the Chromium Embedded Framework (run webkeyer from its .app bundle)\n");
+    return 1;
+  }
+  wkMacCreateApplication();
+#endif
   CefMainArgs mainArgs(argc, argv);
   CefRefPtr<WkApp> app = new WkApp();
   // Chromium's helper processes run this same binary; they return here.
   int code = CefExecuteProcess(mainArgs, app, nullptr);
   if (code >= 0) return code;
 
+#ifdef __APPLE__
+  {
+    // Defaults for the app bundle: web files in Contents/Resources/www, settings in Application Support.
+    char exe[4096];
+    uint32_t sz = sizeof exe;
+    if (_NSGetExecutablePath(exe, &sz) == 0) {
+      std::string dir = fs::path(exe).parent_path().string();  // .../WebKeyer.app/Contents/MacOS
+      std::string www = fs::path(dir).parent_path().string() + "/Resources/www";
+      if (fs::exists(www)) gCfg.wwwDir = www;
+    }
+    if (const char* h = getenv("HOME")) gCfg.stateDir = std::string(h) + "/Library/Application Support/WebKeyer";
+  }
+  std::string configPath = gCfg.stateDir + "/config.json";
+#else
   std::string configPath = "/etc/webkeyer/config.json";
+#endif
   int portOverride = 0;
   std::string wwwOverride, stateOverride;
   for (int i = 1; i < argc; ++i) {
@@ -988,6 +1032,26 @@ int main(int argc, char* argv[]) {
   }
   loadConfig(configPath);
   if (portOverride) gCfg.port = portOverride;
+#ifdef __APPLE__
+  wkMacSetPort(gCfg.port);
+  wkMacSetStatusProvider([] {
+    // "Keyer 1: display on, SDI off" for each channel, read when the menu opens
+    std::string out;
+    json h = healthJson();
+    for (auto& c : h["channels"]) {
+      if (!out.empty()) out += "  ·  ";
+      out += c.value("label", "") + ": ";
+      std::string parts;
+      for (const char* k : {"output", "display", "ndi", "omt"}) {
+        std::string v = c.value(k, "off");
+        if (v == "off") continue;
+        parts += (parts.empty() ? "" : ", ") + std::string(k == std::string("output") ? "SDI" : k) + (v == "running" ? " on" : " error");
+      }
+      out += parts.empty() ? "outputs off" : parts;
+    }
+    return out;
+  });
+#endif
   if (!wwwOverride.empty()) gCfg.wwwDir = wwwOverride;
   if (!stateOverride.empty()) gCfg.stateDir = stateOverride;
   std::error_code ec;
@@ -1035,7 +1099,7 @@ int main(int argc, char* argv[]) {
       std::shared_lock<std::shared_mutex> sw(gSwitchMu);
       ChannelSettings s = c->settings();
       std::string err;
-      if ((s.outputEnabled || s.ndi.enabled || s.omt.enabled) && !c->apply(s, err)) fprintf(stderr, "channel %d: output not started: %s\n", c->id(), err.c_str());
+      if ((s.outputEnabled || s.ndi.enabled || s.omt.enabled || s.display.enabled) && !c->apply(s, err)) fprintf(stderr, "channel %d: output not started: %s\n", c->id(), err.c_str());
     }
   });
 
@@ -1056,6 +1120,7 @@ int main(int argc, char* argv[]) {
       s.outputEnabled = false;
       s.ndi.enabled = false;
       s.omt.enabled = false;
+      s.display.enabled = false;
       std::string err;
       c->apply(s, err);  // stops the SDI output (settings on disk keep it enabled)
     }
@@ -1074,7 +1139,11 @@ int main(int argc, char* argv[]) {
   });
 
   fprintf(stderr, "WebKeyer %s on port %d\n", WEBKEYER_VERSION, gCfg.port);
+#ifdef __APPLE__
+  wkMacRunLoop();  // CefRunMessageLoop inside the NSApplication
+#else
   CefRunMessageLoop();
+#endif
   gQuit = true;
   stopper.join();
   {

@@ -118,7 +118,7 @@ json LayerState::toJson(int layer) const {
 }
 
 json ChannelSettings::toJson() const {
-  return {{"label", label}, {"output", output.toJson()}, {"outputEnabled", outputEnabled}, {"ndi", ndi.toJson()}, {"omt", omt.toJson()}};
+  return {{"label", label}, {"output", output.toJson()}, {"outputEnabled", outputEnabled}, {"ndi", ndi.toJson()}, {"omt", omt.toJson()}, {"display", display.toJson()}};
 }
 
 ChannelSettings ChannelSettings::fromJson(const json& j) {
@@ -129,6 +129,7 @@ ChannelSettings ChannelSettings::fromJson(const json& j) {
   s.outputEnabled = j.value("outputEnabled", false);
   if (j.contains("ndi")) s.ndi = NdiSettings::fromJson(j["ndi"]);
   if (j.contains("omt")) s.omt = OmtSettings::fromJson(j["omt"]);
+  if (j.contains("display")) s.display = DisplaySettings::fromJson(j["display"]);
   return s;
 }
 
@@ -152,6 +153,7 @@ Channel::~Channel() {
   output_.stop();
   ndi_.stop();
   omt_.stop();
+  display_.stop();
 }
 
 void Channel::viewSize(int& wDip, int& hDip, float& scale) const {
@@ -233,7 +235,7 @@ void Channel::idleClock() {
       std::lock_guard<std::mutex> l(mu_);
       fps = fps_;
     }
-    bool draw = !output_.running() && !ndi_.running() && !omt_.running() && !closing_ && steadyMs() - lastViewerMs_ < 3000;
+    bool draw = !output_.running() && !ndi_.running() && !omt_.running() && !display_.running() && !closing_ && steadyMs() - lastViewerMs_ < 3000;
     if (draw) requestFrame();
     // Nothing to pace: look again a few times a second instead of at the frame rate.
     std::this_thread::sleep_for(std::chrono::microseconds(draw ? (int64_t)(1e6 / std::max(1.0, fps)) : 50000));
@@ -398,6 +400,7 @@ bool Channel::apply(const ChannelSettings& s, std::string& err) {
   output_.stop();
   ndi_.stop();
   omt_.stop();
+  display_.stop();
   if (resized) {
     {
       std::lock_guard<std::mutex> l(frameMu_);
@@ -452,6 +455,18 @@ bool Channel::apply(const ChannelSettings& s, std::string& err) {
       ok = false;
     }
   }
+  if (s.display.enabled) {
+    // Frames are requested by the SDI clock if SDI is on, else by NDI, else by OMT, else by this output.
+    auto tick = [this] {
+      if (!output_.running() && !ndi_.running() && !omt_.running()) requestFrame();
+    };
+    std::string derr;
+    if (!display_.start(s.display, s.output.background, m->width, m->height, m->fps(), src, tick, derr)) {
+      log("error: display: " + derr);
+      err = "Display: " + derr;
+      ok = false;
+    }
+  }
   if (!s.outputEnabled) return ok;
   if (!output_.start(s.output, src, [this] { requestFrame(); }, err)) {
     log("error: output: " + err);
@@ -491,6 +506,7 @@ json Channel::status() const {
   j["output"] = output_.status();
   j["ndi"] = ndi_.status();
   j["omt"] = omt_.status();
+  j["display"] = display_.status();
   return j;
 }
 

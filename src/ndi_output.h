@@ -47,7 +47,7 @@ class NdiOutput {
   Tick tick_;
   AudioBus* audio_ = nullptr;
   AudioBus::Reader reader_;
-  void* sender_ = nullptr;  // NDIlib_send_instance_t
+  [[maybe_unused]] void* sender_ = nullptr;  // NDIlib_send_instance_t (only used in builds with NDI)
   std::thread th_;
   std::atomic<bool> running_{false}, stopReq_{false};
   std::atomic<uint64_t> frames_{0};
