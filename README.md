@@ -1,24 +1,19 @@
 # WebKeyer
 
-**Broadcast graphics from the web, straight onto your SDI, NDI and OMT outputs.**
+**HTML graphics for live TV: SDI key and fill, NDI and OMT.**
 
-WebKeyer plays [EBU OGraf](https://ograf.ebu.io/) HTML5 graphics (lower thirds, tickers, scoreboards, clocks, bugs)
-with full transparency. It renders them off-screen in Chromium and delivers the same picture three ways at once:
+WebKeyer plays [EBU OGraf](https://ograf.ebu.io/) graphics such as lower thirds, scoreboards and bugs, and sends them to
+your production switcher as SDI key and fill from a Blackmagic DeckLink card. The same picture also goes out over NDI and
+OMT with alpha, or to OBS and vMix as a browser source. It runs on Debian 13, and you control it from a web page or the
+HTTP API.
 
-* **SDI fill + key** on Blackmagic DeckLink cards, for a vision mixer's keyer;
-* **NDI** with alpha, one source per channel (OBS, vMix, Studio Monitor and any NDI receiver);
-* **Open Media Transport (OMT)** with alpha, one source per channel (for example the OBS OMT plugin).
+![WebKeyer control page with a lower third, a scoreboard and a live bug on air](screenshots/webkeyer-control.png)
 
-It runs as a service on Debian 13. You drop OGraf `.zip` packages onto its web page (port 8400), pick a graphic, fill
-in its fields and press **Take**, or drive everything from the HTTP API. Several layers can be on air at once, a
-keyer has a live preview (key + fill, key only or fill only), and a browser-source URL lets OBS or vMix mirror the
-picture without any capture hardware.
+*Control page: graphics library, live preview, and the fields of the selected graphic.*
 
-![WebKeyer control page: graphics library, live program preview with the SDI, NDI and OMT output status, and the fields of the selected Lower third](screenshots/webkeyer-page.png)
+![WebKeyer settings page with the SDI output options](screenshots/webkeyer-settings.png)
 
-*The control page: your graphics on the left, the live program preview and what is on air in the middle, and the
-fields of the selected graphic with Take, Load, Update, Stop and Clear on the right. The pills along the top show the
-running outputs.*
+*Output settings: SDI, NDI and OMT for each channel.*
 
 ## Requirements
 
@@ -64,7 +59,7 @@ OGraf .zip ──upload──► library (/var/lib/webkeyer/graphics)
 
 ## Operating
 
-1. **Output settings** → video format, *Two outputs* (or *Card keyer*), fill and key connectors, **Output on**, Apply.
+1. **Output settings** → video format, *Separate key and fill* (or *Internal keyer*), fill and key connectors, **Output on**, **Save**.
    Connectors another program is already using (as the DeckLink driver reports) are marked and can't be picked.
 2. **Upload** (or drop) an OGraf `.zip` from OGraf Studio or any OGraf v1 graphic, or a `.png` / `.jpg` picture. A picture becomes a full screen graphic of its own (named after the file) with fade and opacity fields; uploading the same file name again replaces it.
 3. Pick the graphic, set the layer and the fields (built from the graphic's schema), then **Take** (load + play).
@@ -144,7 +139,7 @@ VERSION=0.1.11 ./packaging/build-deb.sh                                         
 
 Run a test copy without installing: `build/dist/webkeyer --port 8401 --state /tmp/wk --www build/dist/www`.
 
-The DeckLink SDK and CEF are not part of this repository; download them yourself under their own licences.
+The DeckLink SDK and CEF are not part of this repository; download them yourself under their own licenses.
 
 ## HTTP API
 
@@ -213,11 +208,11 @@ Example: `curl -X POST -d '{"graphicId":"<id>","data":{"headline":"Alex Morgan"}
 * SDI embedded audio is on the fill output only; the key output carries none.
 * OGraf non-real-time rendering (`goToTime`, `setActionsSchedule`) is not used: WebKeyer plays graphics live.
 
-## Licence
+## License
 
 WebKeyer is free software under the [GNU General Public License v3.0 or later](LICENSE).
-The packages it builds bundle the Chromium Embedded Framework (BSD licence) and Chromium (see the CREDITS file shipped
-with them), and the DeckLink API dispatch code from the Blackmagic DeckLink SDK under Blackmagic's SDK licence.
+The packages it builds bundle the Chromium Embedded Framework (BSD license) and Chromium (see the CREDITS file shipped
+with them), and the DeckLink API dispatch code from the Blackmagic DeckLink SDK under Blackmagic's SDK license.
 DeckLink and Desktop Video are trademarks of Blackmagic Design; WebKeyer is not affiliated with Blackmagic Design or the EBU.
 
 ## Web pages as graphics

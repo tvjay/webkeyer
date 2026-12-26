@@ -44,8 +44,8 @@ On Debian systems, the complete text of the GNU General Public License version 3
 is in /usr/share/common-licenses/GPL-3
 
 /opt/webkeyer/libcef.so and the files next to it are the Chromium Embedded
-Framework (BSD licence, CEF-LICENSE.txt) and Chromium (chromium-CREDITS.html).
-The DeckLink API dispatch code is (c) Blackmagic Design, under its SDK licence.
+Framework (BSD license, CEF-LICENSE.txt) and Chromium (chromium-CREDITS.html).
+The DeckLink API dispatch code is (c) Blackmagic Design, under its SDK license.
 COPYRIGHT
 
 # Library dependencies, as Debian 13 package names (dpkg-shlibdeps needs a debian/control).
