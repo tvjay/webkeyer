@@ -8,8 +8,8 @@ OMT with alpha, or to OBS and vMix as a browser source. It runs on Debian 13, an
 HTTP API.
 
 **Mac builds are in testing.** Get the Apple silicon pre-release from the
-[releases page](https://github.com/tvjay/webkeyer/releases). It has no NDI or OMT yet, and its DeckLink output has not been
-tested with a card.
+[releases page](https://github.com/tvjay/webkeyer/releases). DeckLink output is verified on Mac
+version 0.1.4 and not yet retested on 0.1.11. There is no NDI or OMT yet.
 
 ![WebKeyer control page with a lower third, a scoreboard and a live bug on air](screenshots/webkeyer-control.png)
 
