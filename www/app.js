@@ -3,25 +3,11 @@
 // WebKeyer control page.
 'use strict';
 
-const $ = (id) => document.getElementById(id);
 const state = {
   status: null, graphics: [], devices: null, channel: 1, selected: null, view: 'comp', previewBusy: false,
 };
 
-// ---------- helpers ----------
-function h(tag, attrs = {}, ...kids) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v === undefined || v === null || v === false) continue;
-    if (k === 'class') el.className = v;
-    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (k in el && k !== 'list') el[k] = v;
-    else el.setAttribute(k, v === true ? '' : v);
-  }
-  for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) el.append(c instanceof Node ? c : String(c));
-  return el;
-}
-
+// ---------- helpers (more in common.js) ----------
 // Replace an element's children only when what they would show has changed (a rebuild every second
 // wastes work and can swallow a click that lands mid-rebuild).
 function setChildren(el, sig, build) {
@@ -29,30 +15,6 @@ function setChildren(el, sig, build) {
   el._sig = sig;
   el.replaceChildren(...build());
   return true;
-}
-
-let toastTimer;
-function toast(msg, bad = false) {
-  const t = $('toast');
-  t.textContent = msg;
-  t.className = 'toast show' + (bad ? ' bad' : '');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.className = 'toast'; }, bad ? 6000 : 2500);
-}
-
-async function api(method, url, body, raw) {
-  const opt = { method, headers: {} };
-  if (method === 'GET') opt.signal = AbortSignal.timeout(15000);
-  if (body !== undefined) {
-    if (raw) opt.body = body;
-    else { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
-  }
-  const r = await fetch(url, opt);
-  const text = await r.text();
-  let j = null;
-  try { j = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
-  if (!r.ok || (j && j.ok === false)) throw new Error((j && j.error) || `${r.status} ${r.statusText}`);
-  return j;
 }
 
 // Browser-source URL of the current keyer (OBS, vMix, ...): transparent page, 1920x1080.
@@ -165,6 +127,7 @@ function renderOutStatus() {
   showStatus(rows);
   $('chLabel').textContent = `· ${c.label}`;
   $('log').textContent = c.log.length ? c.log.join('\n') : 'No errors.';
+  $('logClear').hidden = c.log.length === 0;
 }
 
 function outName(id) {
@@ -228,7 +191,7 @@ function renderGraphics() {
   const list = state.graphics.filter((g) => !q || `${g.name} ${g.description} ${g.package}`.toLowerCase().includes(q));
   if (!list.length) {
     setChildren($('glist'), `none:${state.graphics.length}`, () => [h('li', { class: 'muted', style: 'display:block;cursor:default' },
-      state.graphics.length ? 'No match' : 'No graphics yet. Upload an OGraf package (.zip) or add a web page.')]);
+      state.graphics.length ? 'No match' : 'No graphics yet. Upload an OGraf package (.zip) or a PNG/JPG image, or add a web page.')]);
     return;
   }
   setChildren($('glist'), JSON.stringify([state.selected?.id, list.map((g) => [g.id, g.name, g.version, g.thumbnail, g.kind])]), () => list.map((g) => h('li', { class: state.selected?.id === g.id ? 'sel' : '', onclick: () => select(g) },
@@ -239,7 +202,7 @@ function renderGraphics() {
 }
 
 async function delPackage(g) {
-  if (!confirm(`Delete "${g.name}" (package ${g.package}) from the library? Graphics already on air keep running.`)) return;
+  if (!confirm(`Delete "${g.name}" (package ${g.package}) from the library? Layers showing it are cleared, also when they are on air.`)) return;
   try {
     await api('DELETE', `api/graphics/${encodeURIComponent(g.package)}`);
     for (const x of state.graphics) if (x.package === g.package) {
@@ -274,7 +237,7 @@ async function addPage() {
 
 async function uploadFiles(files) {
   for (const f of files) {
-    if (!/\.zip$/i.test(f.name)) { toast(`${f.name}: not a .zip`, true); continue; }
+    if (!/\.(zip|png|jpe?g)$/i.test(f.name)) { toast(`${f.name}: not a .zip, .png or .jpg`, true); continue; }
     toast(`Uploading ${f.name}…`);
     try {
       const r = await api('POST', `api/graphics?name=${encodeURIComponent(f.name)}`, f, true);
@@ -612,6 +575,10 @@ function init() {
   $('settingsBtn').addEventListener('click', (e) => { e.preventDefault(); location.href = `settings.html?channel=${state.channel}`; });
   $('copyUrlBtn').addEventListener('click', copyOutputUrl);
   $('snapBtn').addEventListener('click', takeSnapshot);
+  $('logClear').addEventListener('click', async () => {
+    try { await api('DELETE', `api/channels/${state.channel}/log`); } catch (e) { toast(`clear log: ${e.message}`, true); }
+    refresh();
+  });
   $('snapClear').addEventListener('click', async () => { if (confirm('Delete all saved snapshots?')) { await snapTx('readwrite', (s) => s.clear()); loadSnaps(); } });
   loadSnaps();
 
@@ -667,8 +634,8 @@ async function takeSnapshot() {
     t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
     const thumb = await canvasBlob(t);
     await snapTx('readwrite', (s) => s.add({ channel: state.channel, label: ch ? ch.label : `Keyer ${state.channel}`, time: Date.now(), w, h: hh, blob, thumb }));
-    toast(`Snapshot saved (${w}x${hh})`);
-    loadSnaps();
+    const n = await loadSnaps();
+    toast(`Snapshot saved (${w}x${hh})` + (n >= 50 ? `. ${n} snapshots are stored in this browser: delete the ones you no longer need` : ''));
   } catch (e) { toast(`Snapshot: ${e.message}`, true); }
 }
 
@@ -689,6 +656,8 @@ async function loadSnaps() {
   snapUrls.splice(0).forEach((u) => URL.revokeObjectURL(u));
   $('snapEmpty').hidden = all.length > 0;
   $('snapClear').hidden = all.length === 0;
+  const mb = all.reduce((sum, s) => sum + s.blob.size + s.thumb.size, 0) / 1e6;
+  $('snapInfo').textContent = all.length ? `${all.length} · ${mb.toFixed(1)} MB` : '';
   $('snapList').replaceChildren(...all.map((s) => {
     const u = URL.createObjectURL(s.thumb); snapUrls.push(u);
     return h('li', {},
@@ -698,6 +667,7 @@ async function loadSnaps() {
         h('button', { class: 'btn', onclick: () => downloadSnap(s) }, 'Download'),
         h('button', { class: 'del', title: 'Delete', onclick: async () => { await snapTx('readwrite', (st) => st.delete(s.id)); loadSnaps(); } }, '\u00d7')));
   }));
+  return all.length;
 }
 
 init();

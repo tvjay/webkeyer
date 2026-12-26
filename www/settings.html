@@ -119,7 +119,6 @@ code { font-family:ui-monospace,Consolas,Menlo,monospace; font-size:.9em; backgr
     <label class="switch"><input type="checkbox" id="sPremul"><span>Premultiplied fill<small>Set the switcher's key to "pre-multiplied". Off sends straight fill.</small></span></label></div>
 </div>
 <p class="note" id="sNote"></p>
-<button type="button" class="btn" id="sSwitch" hidden>Switch card profile...</button>
 
 <h2 id="ndi">NDI</h2>
 <p class="lead">One NDI source with alpha (key included). Independent of the SDI output.</p>
@@ -139,7 +138,7 @@ code { font-family:ui-monospace,Consolas,Menlo,monospace; font-size:.9em; backgr
 </div>
 
 <h2 id="display">Display</h2>
-<p class="lead">The picture full screen on a display (HDMI, DisplayPort, USB-C adapter). A display has no alpha, so the fill is drawn over the background colour and the key, if you choose a second display, is shown as grey. Mac only.</p>
+<p class="lead">The picture full screen on a display (HDMI, DisplayPort, USB-C adapter). A display has no alpha, so the fill is drawn over the background color and the key, if you choose a second display, is shown as gray. Mac only.</p>
 <span class="pill" id="dispStat">Display</span>
 <div class="card">
   <div class="field"><span class="lbl">Display output</span><label class="switch"><input type="checkbox" id="sDisp"><span>Display output on</span></label></div>
@@ -184,34 +183,11 @@ code { font-family:ui-monospace,Consolas,Menlo,monospace; font-size:.9em; backgr
 </div></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<script src="common.js"></script>
 <script>
 'use strict';
-const $ = (id) => document.getElementById(id);
 const state = { status: null, devices: null, channel: +(new URLSearchParams(location.search).get('channel')) || 1, loaded: false };
 const chan = () => (state.status?.channels || []).find((c) => c.id === state.channel);
-
-function h(tag, attrs, ...kids) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v === undefined || v === null || v === false) continue;
-    if (k === 'class') el.className = v; else if (k in el) el[k] = v; else el.setAttribute(k, v);
-  }
-  for (const c of kids.flat()) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
-  return el;
-}
-let toastTimer;
-function toast(msg, bad) {
-  const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (bad ? ' bad' : '');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = 'toast'; }, bad ? 6000 : 2500);
-}
-async function api(method, url, body) {
-  const opt = { method, headers: {} };
-  if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
-  const r = await fetch(url, opt), text = await r.text();
-  let j = null; try { j = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
-  if (!r.ok || (j && j.ok === false)) throw new Error((j && j.error) || `${r.status} ${r.statusText}`);
-  return j;
-}
 
 function deviceOptions(sel, current, role) {
   const devs = (state.devices?.devices || []).filter((d) => d.canOutput), keyer = role === 'keyer';
@@ -244,7 +220,6 @@ function syncForm() {
   const devs = state.devices?.devices || [];
   let note = '';
   const card = cardToSwitch(km);
-  $('sSwitch').hidden = true; // never shown: the profile switch is offered automatically when the mode needs it
   if (card) note = `${km === 'keyer' ? 'Internal keyer' : 'Separate key and fill'} needs the card in ${duplexName(card.want)}, and it is in ${duplexName(card.now)}. The SDI output cannot start until the card is switched.`;
   else if (km === 'keyer' && !devs.some((d) => d.externalKeying)) note = 'No DeckLink output here offers the internal keyer.';
   if (km === 'dual') {
@@ -268,7 +243,8 @@ function renderStatus() {
   setPill($('dispStat'), c.display?.running, s.display?.enabled, c.display?.error, 'Display');
   const tabs = state.status.channels.map((x) => h('a', { href: `?channel=${x.id}`, class: x.id === state.channel ? 'on' : '' },
     h('span', { class: 'dot ' + (x.output.running ? 'run' : x.settings.outputEnabled ? 'err' : '') }), x.label));
-  $('tabs').replaceChildren(...tabs);
+  const sig = tabs.map((t) => t.outerHTML).join('');   // rebuilt only when something shown changed
+  if ($('tabs')._sig !== sig) { $('tabs')._sig = sig; $('tabs').replaceChildren(...tabs); }
 }
 
 function fillForm() {
@@ -370,7 +346,7 @@ async function offerSwitch(card, km) {
     '• SDI outputs of all WebKeyer channels on this card are turned off; choose the outputs again afterwards.\n' +
     '• WebKeyer may restart: graphics on air are cleared, and NDI and OMT drop out for a few seconds.');
   if (!ok) return false;
-  const lock = (on) => { switching = on; $('sApply').disabled = on; $('sSwitch').disabled = on; for (const r of document.querySelectorAll('input[name=keyMode]')) r.disabled = on; };
+  const lock = (on) => { switching = on; $('sApply').disabled = on; for (const r of document.querySelectorAll('input[name=keyMode]')) r.disabled = on; };
   lock(true); $('sErr').textContent = '';
   toast('Switching the card profile, this can take half a minute...');
   let error = '';
@@ -409,12 +385,6 @@ async function onKeyModeChange() {
   if (card && !await offerSwitch(card, km)) setKeyMode(prev);
   syncForm();
 }
-$('sSwitch').addEventListener('click', async () => {
-  const km = keyModeNow();
-  await freshDevices();
-  const card = cardToSwitch(km);
-  if (card) await offerSwitch(card, km); else syncForm();
-});
 for (const r of document.querySelectorAll('input[name=keyMode]')) r.addEventListener('change', onKeyModeChange);
 $('form').addEventListener('submit', (e) => e.preventDefault());
 $('sLevel').addEventListener('input', () => { $('sLevelOut').textContent = $('sLevel').value; });
@@ -467,7 +437,15 @@ $('keySave').addEventListener('click', () => {
 $('keyDel').addEventListener('click', () => { if (savedKey && confirm('Remove the API key? WebKeyer will be open to everyone on the network.')) putKey(''); });
 loadKey();
 refresh();
-setInterval(refresh, 2000);
+// Not while the page is hidden, and never on top of a request that is still running.
+let polling = false;
+async function poll() {
+  if (polling || document.hidden) return;
+  polling = true;
+  try { await refresh(); } finally { polling = false; }
+}
+document.addEventListener('visibilitychange', poll);
+setInterval(poll, 2000);
 </script>
 </body>
 </html>

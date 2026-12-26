@@ -11,7 +11,7 @@
 <header class="topbar">
   <h1>WebKeyer <small id="server"></small></h1>
   <nav id="tabs" class="tabs" aria-label="Channels"></nav>
-  <div class="status" id="outStatus">
+  <div class="status">
     <details class="statusdd" id="statusDD">
       <summary id="statusSum" class="pill">Status</summary>
       <div id="statusMenu" class="menu"></div>
@@ -27,20 +27,20 @@
     <div class="panel-head">
       <h2>Graphics</h2>
       <button id="addPage" class="btn small" title="Add a web page (URL) as a graphic">Add page</button>
-      <label class="btn small">Upload<input id="upload" type="file" accept=".zip" multiple hidden></label>
+      <label class="btn small">Upload<input id="upload" type="file" accept=".zip,.png,.jpg,.jpeg,image/png,image/jpeg" multiple hidden></label>
     </div>
-    <div id="drop" class="drop">Drop OGraf .zip packages here, or use Add page for a web address</div>
+    <div id="drop" class="drop">Drop OGraf .zip packages or PNG/JPG images here, or use Add page for a web address</div>
     <input id="filter" class="filter" type="search" placeholder="Filter">
     <ul id="glist" class="glist"></ul>
   </section>
 
   <section class="panel msgs">
-    <div class="panel-head"><h2>Error log</h2></div>
+    <div class="panel-head"><h2>Error log</h2><button id="logClear" class="btn small">Clear</button></div>
     <pre id="log"></pre>
   </section>
 
   <section class="panel snaps">
-    <div class="panel-head"><h2>Snapshots</h2><button id="snapClear" class="btn small danger">Delete all</button></div>
+    <div class="panel-head"><h2>Snapshots <small id="snapInfo" class="muted"></small></h2><button id="snapClear" class="btn small danger">Delete all</button></div>
     <ul id="snapList" class="glist snaplist"></ul>
     <p id="snapEmpty" class="muted">No snapshots yet. Press Snapshot above the preview.</p>
   </section>
@@ -111,6 +111,7 @@
 </main>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="common.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -93,7 +94,7 @@ struct ChannelSettings {
   static ChannelSettings fromJson(const nlohmann::ordered_json& j);
 };
 
-class Channel {
+class Channel : public std::enable_shared_from_this<Channel> {
  public:
   Channel(int id, ChannelSettings s, int httpPort);
   ~Channel();
@@ -103,14 +104,18 @@ class Channel {
   void closeBrowser();    // UI thread
 
   // Sends a command to the page and waits for its answer (any thread but the UI thread).
-  nlohmann::ordered_json command(const nlohmann::ordered_json& cmd, int timeoutMs = 8000);
+  nlohmann::ordered_json command(const nlohmann::ordered_json& cmd, int timeoutMs = kCommandMs);
+  static constexpr int kCommandMs = 32000;   // the renderer itself gives an action 30 s
+  static constexpr int kLoadMs = 48000;      // a load may first wait for an action that is still running
 
-  // Applies settings: re-sizes the page for the video mode and (re)starts the SDI output.
+  // Applies settings: re-sizes the page for the video mode and starts, stops or restarts the outputs whose
+  // settings changed (or that are not running). The others stay on air untouched.
   bool apply(const ChannelSettings& s, std::string& err);
   ChannelSettings settings() const;
   double fps() const;
   bool browserClosed() const { return closed_; }   // removed channel whose browser is gone: safe to free
   nlohmann::ordered_json status() const;
+  void clearLog();  // empty the error log shown on the main page
   std::vector<std::pair<std::string, std::string>> claims() const { return output_.claims(); }
 
   // Downscaled preview of the newest frame as straight-alpha RGBA (for a canvas).
@@ -120,10 +125,14 @@ class Channel {
   // Commands that built the current picture, so a browser page (OBS, vMix) can mirror it.
   // Returns {epoch, seq, reset, cmds:[{seq, ...cmd}]} with the commands after `since`.
   nlohmann::ordered_json mirror(uint64_t since, const std::string& epoch) const;
+  // Waits up to `ms` for something newer than that; true when there is.
+  bool waitMirror(uint64_t since, const std::string& epoch, int ms) const;
 
   // Layer bookkeeping after a command succeeded.
   void setLayer(int layer, const LayerState& st);
   void eraseLayer(int layer);
+  void editLayer(int layer, const std::function<void(LayerState&)>& f);   // nothing happens when it is gone
+  nlohmann::ordered_json layersJson() const;   // the layers alone, without asking the outputs for their status
   bool layer(int layer, LayerState& out) const;
 
   // --- called by ChannelClient (UI thread) ---
@@ -159,7 +168,7 @@ class Channel {
   std::atomic<int64_t> frameRequestedAt_{0};  // when the queued begin-frame request was made (ms), 0 = none
   std::atomic<bool> closing_{false};
   std::atomic<bool> closed_{false};
-  mutable std::atomic<int64_t> lastViewerMs_{0};  // last time a preview or mirror page asked (steady ms)
+  mutable std::atomic<int64_t> lastViewerMs_{0};  // last time a preview page asked (steady ms)
   void noteViewer(int64_t extraMs = 0) const;   // keep the renderer drawing for a while longer
   bool externalFrames_ = true;  // frames paced by the output clock (SendExternalBeginFrame)
 
@@ -175,11 +184,17 @@ class Channel {
   std::set<std::string> waiting_;  // command ids someone is waiting for; any other reply is dropped
   std::atomic<uint64_t> cmdSeq_{0};
 
+  void failWaiting(const std::string& why);   // answers every command still waiting: its page is gone
+
   mutable std::mutex mirMu_;
-  std::vector<nlohmann::ordered_json> journal_;  // successful commands, each with "seq"
+  mutable std::condition_variable mirCv_;   // the journal or its epoch changed
+  std::vector<nlohmann::ordered_json> journal_;  // commands behind the current picture, each with "seq"
   uint64_t mirSeq_ = 0;
   std::string mirEpoch_;
-  void journalAdd(const nlohmann::ordered_json& cmd);
+  std::mutex sendMu_;   // keeps the journal in the order commands are sent
+  // Returns the entry's seq (0 for a swap) and the entries it replaced; journalUndo puts those back.
+  uint64_t journalAdd(const nlohmann::ordered_json& cmd, std::vector<nlohmann::ordered_json>& replaced);
+  void journalUndo(uint64_t seq, const std::vector<nlohmann::ordered_json>& replaced);
 
   std::map<int, LayerState> layers_;
   std::deque<std::string> logs_;

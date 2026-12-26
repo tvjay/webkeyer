@@ -101,13 +101,11 @@ label { display: block; }
 .form fieldset, dialog fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 0 0 10px; padding: 8px 10px 0; }
 .form legend, dialog legend { color: var(--muted); font-size: 12px; padding: 0 4px; }
 .check { display: flex; align-items: center; gap: 6px; }
-.check.big { font-size: 15px; font-weight: 600; margin: 6px 0; }
 .radio { display: block; margin: 0 0 8px; }
 .color { display: flex; gap: 6px; align-items: center; }
 .color input[type=color] { width: 40px; height: 32px; padding: 0; border: 1px solid var(--line); background: none; margin-top: 3px; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
 .actions .take { min-width: 90px; }
-.spacer { flex: 1; }
 
 dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; width: min(560px, 94vw); padding: 18px; }
 dialog::backdrop { background: rgba(0, 0, 0, .6); }

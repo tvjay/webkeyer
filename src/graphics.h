@@ -29,6 +29,9 @@ class GraphicsStore {
   bool upload(const std::string& zip, const std::string& fileName, std::vector<Graphic>& added, std::string& err);
   // Creates (or replaces) a web page graphic: an OGraf package generated around a URL. spec: {name, url, ...options}.
   bool addPage(const nlohmann::ordered_json& spec, std::vector<Graphic>& added, std::string& err);
+  // Turns an uploaded PNG into a graphic: an OGraf package generated around the picture (shown full frame, with a
+  // fade). fileName is the name of the uploaded file; the same name replaces the earlier image.
+  bool addImage(const std::string& png, const std::string& fileName, std::vector<Graphic>& added, std::string& err);
   bool removePackage(const std::string& package, std::string& err);
   bool find(const std::string& id, Graphic& out) const;
   nlohmann::ordered_json list() const;
@@ -36,6 +39,7 @@ class GraphicsStore {
   std::string resolveFile(const std::string& tail) const;
 
  private:
+  bool makeTemp(std::string& tmpName, std::string& err) const;
   bool install(const std::string& tmpName, const std::string& pkg, const std::string& fileName, std::vector<Graphic>& added, std::string& err);
   std::vector<Graphic> scanPackage(const std::string& package, std::string* firstError) const;
   std::string root_;

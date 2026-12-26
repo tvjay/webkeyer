@@ -144,7 +144,9 @@ Channel::Channel(int id, ChannelSettings s, int httpPort) : id_(id), port_(httpP
   frameSeq_ = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
   lastViewerMs_ = steadyMs();   // draw for a few seconds after start so the first preview has a picture
   client_ = new ChannelClient(this);
-  idleThread_ = std::thread([this] { idleClock(); });
+  output_.setAudio(&audio_);
+  ndi_.setAudio(&audio_);
+  omt_.setAudio(&audio_);
 }
 
 Channel::~Channel() {
@@ -165,6 +167,8 @@ void Channel::viewSize(int& wDip, int& hDip, float& scale) const {
 }
 
 void Channel::createBrowser() {
+  // Not in the constructor: the clock hands out weak pointers to this channel, which need the shared one first.
+  idleThread_ = std::thread([this] { idleClock(); });
   CefWindowInfo wi;
   wi.SetAsWindowless(0);
   externalFrames_ = getenv("WEBKEYER_INTERNAL_FRAMES") == nullptr;
@@ -186,8 +190,7 @@ void Channel::onBrowser(CefRefPtr<CefBrowser> b) {
   // Removed while the browser was still being created. Not closed right here: Chromium is still busy
   // creating it and crashes.
   if (closing_) postToUi([b] { b->GetHost()->CloseBrowser(true); });
-  // Not muted: the audio handler hears what the page plays (the server has no sound card output of its
-  // own; --mute-audio keeps Chromium from opening one).
+  // Not muted: the audio handler only hears what the page plays while it isn't.
 }
 
 void Channel::audioError(const std::string& m) {
@@ -214,9 +217,12 @@ void Channel::requestFrame() {
   int64_t prev = frameRequestedAt_.load();
   if (prev && now - prev < 200) return;
   if (!frameRequestedAt_.compare_exchange_strong(prev, now)) return;
-  bool posted = postToUi([this] {
-    frameRequestedAt_ = 0;
-    if (browser_) browser_->GetHost()->SendExternalBeginFrame();
+  // Tasks hold the channel weakly: it may have been removed by the time they run.
+  bool posted = postToUi([w = weak_from_this()] {
+    auto self = w.lock();
+    if (!self) return;
+    self->frameRequestedAt_ = 0;
+    if (self->browser_) self->browser_->GetHost()->SendExternalBeginFrame();
   });
   if (!posted) frameRequestedAt_ = 0;  // CEF not running yet (or any more)
 }
@@ -228,7 +234,7 @@ void Channel::noteViewer(int64_t extraMs) const {
 
 void Channel::idleClock() {
   // Without a running SDI output nothing paces the renderer: keep it drawing for the preview, but
-  // only while a preview or mirror page has asked recently (an unwatched renderer stays idle).
+  // only while a preview page has asked recently (an unwatched renderer stays idle).
   while (idleRun_) {
     double fps;
     {
@@ -257,6 +263,11 @@ void Channel::log(const std::string& line) {
   while (logs_.size() > 40) logs_.pop_front();
 }
 
+void Channel::clearLog() {
+  std::lock_guard<std::mutex> l(mu_);
+  logs_.clear();
+}
+
 void Channel::onConsole(const std::string& msg, int level, const std::string& source, int line) {
   if (msg.compare(0, sizeof kTag - 1, kTag) == 0) {
     try {
@@ -275,8 +286,16 @@ void Channel::onConsole(const std::string& msg, int level, const std::string& so
 void Channel::onPageEvent(const json& ev) {
   std::string event = ev.value("event", "");
   if (event == "ready") {
+    failWaiting("the renderer restarted");   // sent to the page before this one
     pageReady_ = true;
     fprintf(stderr, "channel %d: renderer ready\n", id_);
+    return;
+  }
+  if (event == "recycle") {   // nothing on air and many old graphics in memory: start with a fresh page
+    if (!browser_) return;
+    pageReady_ = false;
+    fprintf(stderr, "channel %d: reloading the idle renderer to free memory\n", id_);
+    browser_->Reload();
     return;
   }
   if (event == "reply") {
@@ -299,11 +318,22 @@ void Channel::onCrash(const std::string& why) {
     journal_.clear();
     mirEpoch_ = std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
   }
+  mirCv_.notify_all();
+  failWaiting(why);
   std::lock_guard<std::mutex> l(mu_);
   layers_.clear();
 }
 
-void Channel::journalAdd(const json& cmdIn) {
+void Channel::failWaiting(const std::string& why) {
+  {
+    std::lock_guard<std::mutex> l(cmdMu_);
+    for (auto& id : waiting_)
+      if (!replies_.count(id)) replies_[id] = {{"ok", false}, {"error", why}};
+  }
+  cmdCv_.notify_all();
+}
+
+uint64_t Channel::journalAdd(const json& cmdIn, std::vector<json>& replaced) {
   std::string op = cmdIn.value("op", "");
   int layer = cmdIn.value("layer", -1);
   json c = cmdIn;
@@ -320,7 +350,8 @@ void Channel::journalAdd(const json& cmdIn) {
       else if (n == other) e["layer"] = layer;
     }
     mirEpoch_ = std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
-    return;
+    mirCv_.notify_all();
+    return 0;
   }
   // Keep only what is needed to rebuild the picture: a load or clear replaces everything earlier on
   // that layer; otherwise a command replaces the earlier ones of its own kind (update, or play/stop).
@@ -329,11 +360,12 @@ void Channel::journalAdd(const json& cmdIn) {
     if (op == "update") return o == "update";
     return o == "play" || o == "stop";
   };
-  if (op != "custom")
-    journal_.erase(std::remove_if(journal_.begin(), journal_.end(),
-                                  [&](const json& e) { return e.value("layer", -1) == layer && sameKind(e.value("op", "")); }),
-                   journal_.end());
-  else {
+  if (op != "custom") {
+    std::vector<json> keep;
+    for (auto& e : journal_)
+      (e.value("layer", -1) == layer && sameKind(e.value("op", "")) ? replaced : keep).push_back(std::move(e));
+    journal_ = std::move(keep);
+  } else {
     // Custom actions (timer start/pause, ...) change state, so a viewer must see them in order;
     // keep the newest 32 per layer.
     size_t n = 0;
@@ -345,6 +377,18 @@ void Channel::journalAdd(const json& cmdIn) {
   }
   c["seq"] = ++mirSeq_;
   journal_.push_back(c);
+  mirCv_.notify_all();
+  return mirSeq_;
+}
+
+void Channel::journalUndo(uint64_t seq, const std::vector<json>& replaced) {
+  std::lock_guard<std::mutex> l(mirMu_);
+  auto seqOf = [](const json& e) { return e.value("seq", (uint64_t)0); };
+  auto it = std::find_if(journal_.begin(), journal_.end(), [&](const json& e) { return seqOf(e) == seq; });
+  if (it == journal_.end()) return;   // already replaced by a newer command, or the renderer restarted
+  journal_.erase(it);
+  journal_.insert(journal_.end(), replaced.begin(), replaced.end());
+  std::sort(journal_.begin(), journal_.end(), [&](const json& a, const json& b) { return seqOf(a) < seqOf(b); });
 }
 
 json Channel::mirror(uint64_t since, const std::string& epoch) const {
@@ -357,9 +401,15 @@ json Channel::mirror(uint64_t since, const std::string& epoch) const {
   return {{"epoch", mirEpoch_}, {"seq", mirSeq_}, {"reset", reset}, {"cmds", cmds}};
 }
 
+bool Channel::waitMirror(uint64_t since, const std::string& epoch, int ms) const {
+  std::unique_lock<std::mutex> l(mirMu_);
+  return mirCv_.wait_for(l, std::chrono::milliseconds(ms), [&] { return mirSeq_ != since || mirEpoch_ != epoch; });
+}
+
 json Channel::command(const json& cmdIn, int timeoutMs) {
+  // The page may just be reloading.
+  for (int i = 0; i < 150 && !pageReady_ && !closing_; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
   if (!pageReady_) return {{"ok", false}, {"error", "the renderer is not ready yet"}};
-  noteViewer(timeoutMs);   // a graphic needs frames to finish loading and animating
   json cmd = cmdIn;
   std::string id = std::to_string(id_) + "-" + std::to_string(++cmdSeq_);
   cmd["id"] = id;
@@ -368,19 +418,43 @@ json Channel::command(const json& cmdIn, int timeoutMs) {
     std::lock_guard<std::mutex> l(cmdMu_);
     waiting_.insert(id);
   }
-  postToUi([this, js] {
-    if (browser_) browser_->GetMainFrame()->ExecuteJavaScript(js, "webkeyer://command", 0);
-  });
+  // Mirror pages get the command now, not after the answer: play and stop only answer when their animation
+  // has finished, which would put the mirrors behind by the length of the animation.
+  uint64_t seq;
+  std::vector<json> replaced;
+  {
+    std::lock_guard<std::mutex> sl(sendMu_);   // mirrors see commands in the order the renderer gets them
+    seq = journalAdd(cmd, replaced);
+    postToUi([w = weak_from_this(), js] {
+      auto self = w.lock();
+      if (self && self->browser_) self->browser_->GetMainFrame()->ExecuteJavaScript(js, "webkeyer://command", 0);
+    });
+  }
+  // A load that fails has already taken the old graphic off its layer, so nothing comes back for it.
+  const bool isLoad = cmd.value("op", "") == "load";
+  auto undo = [&] {
+    if (seq) journalUndo(seq, isLoad ? std::vector<json>{} : replaced);
+    else journalAdd(cmd, replaced);   // a swap: swapping again puts the numbers back
+  };
   std::unique_lock<std::mutex> l(cmdMu_);
-  bool got = cmdCv_.wait_for(l, std::chrono::milliseconds(timeoutMs), [&] { return replies_.count(id) > 0 || pageGone_; });
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+  bool got = false;
+  while (!got && std::chrono::steady_clock::now() < until) {
+    noteViewer(5000);   // a graphic needs frames to finish loading and animating, and a little after that
+    got = cmdCv_.wait_until(l, std::min(until, std::chrono::steady_clock::now() + std::chrono::seconds(1)),
+                            [&] { return replies_.count(id) > 0 || pageGone_; });
+  }
   waiting_.erase(id);
   if (!got || !replies_.count(id)) {
-    return {{"ok", false}, {"error", "the graphic did not answer in time"}};
+    l.unlock();
+    if (isLoad) undo();   // anything else is most likely still running (a long animation): keep it
+    return {{"ok", false}, {"error", "the graphic did not answer in time"}, {"timedOut", true}};
   }
   json r = replies_[id];
   replies_.erase(id);
   l.unlock();
-  if (r.value("ok", false)) journalAdd(cmd);
+  // An action that ran out of time is still on screen, so it stays in the journal.
+  if (!r.value("ok", false) && (isLoad || !r.value("timedOut", false))) undo();
   return r;
 }
 
@@ -389,18 +463,30 @@ bool Channel::apply(const ChannelSettings& s, std::string& err) {
   if (!m) return err = "unknown video mode " + s.output.mode, false;
   std::lock_guard<std::mutex> applyLock(applyMu_);
   bool resized = false;
+  ChannelSettings old;
   {
     std::lock_guard<std::mutex> l(mu_);
+    old = s_;
     s_ = s;
     if (m->width != width_ || m->height != height_ || m->fps() != fps_) {
       width_ = m->width, height_ = m->height, fps_ = m->fps();
       resized = true;
     }
   }
-  output_.stop();
-  ndi_.stop();
-  omt_.stop();
-  display_.stop();
+  // An output that is running with these very settings stays on air.
+  auto sourceName = [this](const std::string& name, const ChannelSettings& c) {
+    return name.empty() ? "WebKeyer " + (c.label.empty() ? std::to_string(id_) : c.label) : name;
+  };
+  const std::string ndiName = sourceName(s.ndi.name, s), omtName = sourceName(s.omt.name, s);
+  const bool keepSdi = !resized && s.outputEnabled && old.outputEnabled && output_.running() && s.output.toJson() == old.output.toJson();
+  const bool keepNdi = !resized && s.ndi.enabled && old.ndi.enabled && ndi_.running() && ndiName == sourceName(old.ndi.name, old);
+  const bool keepOmt = !resized && s.omt.enabled && old.omt.enabled && omt_.running() && omtName == sourceName(old.omt.name, old);
+  const bool keepDisplay = !resized && s.display.enabled && old.display.enabled && display_.running() &&
+                           s.display.toJson() == old.display.toJson() && s.output.background == old.output.background;
+  if (!keepSdi) output_.stop();
+  if (!keepNdi) ndi_.stop();
+  if (!keepOmt) omt_.stop();
+  if (!keepDisplay) display_.stop();
   if (resized) {
     {
       std::lock_guard<std::mutex> l(frameMu_);
@@ -408,9 +494,10 @@ bool Channel::apply(const ChannelSettings& s, std::string& err) {
       ++frameSeq_;
     }
     int fps = std::max(1, (int)(m->fps() + 0.5));
-    postToUi([this, fps] {
-      if (!browser_) return;
-      auto host = browser_->GetHost();
+    postToUi([w = weak_from_this(), fps] {
+      auto self = w.lock();
+      if (!self || !self->browser_) return;
+      auto host = self->browser_->GetHost();
       host->SetWindowlessFrameRate(fps);
       host->NotifyScreenInfoChanged();
       host->WasResized();
@@ -426,36 +513,31 @@ bool Channel::apply(const ChannelSettings& s, std::string& err) {
     return true;
   };
   bool ok = true;
-  output_.setAudio(&audio_);
-  ndi_.setAudio(&audio_);
-  omt_.setAudio(&audio_);
-  if (s.ndi.enabled) {
-    std::string name = s.ndi.name.empty() ? "WebKeyer " + (s.label.empty() ? std::to_string(id_) : s.label) : s.ndi.name;
+  if (s.ndi.enabled && !keepNdi) {
     // The NDI sender is paced by its own clock; when SDI is also on, the SDI clock drives the renderer.
     auto tick = [this] {
       if (!output_.running()) requestFrame();
     };
     std::string nerr;
-    if (!ndi_.start(name, m->width, m->height, (int)m->timeScale, (int)m->frameDuration, src, tick, nerr)) {
+    if (!ndi_.start(ndiName, m->width, m->height, (int)m->timeScale, (int)m->frameDuration, src, tick, nerr)) {
       log("error: NDI: " + nerr);
       err = "NDI: " + nerr;
       ok = false;
     }
   }
-  if (s.omt.enabled) {
-    std::string name = s.omt.name.empty() ? "WebKeyer " + (s.label.empty() ? std::to_string(id_) : s.label) : s.omt.name;
+  if (s.omt.enabled && !keepOmt) {
     // Frames are requested by the SDI clock if SDI is on, else by NDI, else by this sender.
     auto tick = [this] {
       if (!output_.running() && !ndi_.running()) requestFrame();
     };
     std::string oerr;
-    if (!omt_.start(name, m->width, m->height, (int)m->timeScale, (int)m->frameDuration, src, tick, oerr)) {
+    if (!omt_.start(omtName, m->width, m->height, (int)m->timeScale, (int)m->frameDuration, src, tick, oerr)) {
       log("error: OMT: " + oerr);
       err = "OMT: " + oerr;
       ok = false;
     }
   }
-  if (s.display.enabled) {
+  if (s.display.enabled && !keepDisplay) {
     // Frames are requested by the SDI clock if SDI is on, else by NDI, else by OMT, else by this output.
     auto tick = [this] {
       if (!output_.running() && !ndi_.running() && !omt_.running()) requestFrame();
@@ -467,7 +549,7 @@ bool Channel::apply(const ChannelSettings& s, std::string& err) {
       ok = false;
     }
   }
-  if (!s.outputEnabled) return ok;
+  if (!s.outputEnabled || keepSdi) return ok;
   if (!output_.start(s.output, src, [this] { requestFrame(); }, err)) {
     log("error: output: " + err);
     return false;
@@ -487,13 +569,12 @@ double Channel::fps() const {
 
 json Channel::status() const {
   json j;
-  json layers = json::array();
+  json layers = layersJson();
   {
     std::lock_guard<std::mutex> l(mu_);
     j["id"] = id_;
     j["label"] = s_.label.empty() ? "Keyer " + std::to_string(id_) : s_.label;
     j["settings"] = s_.toJson();
-    for (auto& kv : layers_) layers.push_back(kv.second.toJson(kv.first));
     j["log"] = json(std::vector<std::string>(logs_.begin(), logs_.end()));
     j["width"] = width_;
     j["height"] = height_;
@@ -562,6 +643,17 @@ void Channel::setLayer(int layer, const LayerState& st) {
 void Channel::eraseLayer(int layer) {
   std::lock_guard<std::mutex> l(mu_);
   layers_.erase(layer);
+}
+void Channel::editLayer(int layer, const std::function<void(LayerState&)>& f) {
+  std::lock_guard<std::mutex> l(mu_);
+  auto it = layers_.find(layer);
+  if (it != layers_.end()) f(it->second);
+}
+json Channel::layersJson() const {
+  std::lock_guard<std::mutex> l(mu_);
+  json a = json::array();
+  for (auto& kv : layers_) a.push_back(kv.second.toJson(kv.first));
+  return a;
 }
 bool Channel::layer(int layer, LayerState& out) const {
   std::lock_guard<std::mutex> l(mu_);

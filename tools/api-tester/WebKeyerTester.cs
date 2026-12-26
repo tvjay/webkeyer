@@ -34,7 +34,6 @@ class MainForm : Form
     ComboBox cbLayer;      // a layer number or a layer name; may be one that does not exist yet
     Label lblTarget;       // what Load will do with that layer
     Label lblResult;       // outcome of the last request
-    TextBox tbAlias;
     Label lblStatus;
     // ---- layers ----
     ListView lvLayers;
@@ -210,7 +209,6 @@ class MainForm : Form
 
         lvLayers = new DarkList { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false };
         lvLayers.Columns.Add("Layer", 45);
-        lvLayers.Columns.Add("Name", 75);
         lvLayers.Columns.Add("Graphic", 130);
         lvLayers.Columns.Add("State", 60);
         lvLayers.Columns.Add("Fields", 90);
@@ -240,8 +238,8 @@ class MainForm : Form
         lvLayers.ClientSizeChanged += delegate
         {
             int rest = lvLayers.ClientSize.Width;
-            for (int i = 0; i < 4; i++) rest -= lvLayers.Columns[i].Width;
-            if (rest >= 60 && lvLayers.Columns[4].Width != rest) lvLayers.Columns[4].Width = rest;
+            for (int i = 0; i < 3; i++) rest -= lvLayers.Columns[i].Width;
+            if (rest >= 60 && lvLayers.Columns[3].Width != rest) lvLayers.Columns[3].Width = rest;
         };
         return left;
     }
@@ -258,9 +256,7 @@ class MainForm : Form
         cbLayer.DropDown += delegate { FillLayerBox(); };
         cbLayer.SelectionChangeCommitted += delegate { BeginInvoke((MethodInvoker)delegate { MarkTarget(); OnLayerSelected(); }); };
         cbLayer.TextChanged += delegate { MarkTarget(); };
-        tbAlias = new TextBox { Width = 110 };
-        AddRow(t, "Layer", Line(cbLayer, Btn("New layer", 80, "Picks a free layer in front of the others", delegate { DoNewLayer(); }),
-            Lbl("   Name"), tbAlias, Btn("Set name", 75, "Names this layer; an empty name removes it", delegate { DoSetName(); })));
+        AddRow(t, "Layer", Line(cbLayer, Btn("New layer", 80, "Picks a free layer in front of the others", delegate { DoNewLayer(); })));
 
         cbGraphic = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, DropDownWidth = 480 };
         cbGraphic.SelectedIndexChanged += delegate { if (!filling) { BuildFields(null); MarkTarget(); } };
@@ -669,12 +665,12 @@ class MainForm : Form
         {
             Dictionary<string, object> l = Obj(o);
             if (l == null) continue;
-            rows.Add(new string[] { Str(Get(l, "layer")), Str(Get(l, "layerName")), Str(Get(l, "name")), Str(Get(l, "state")), js.Serialize(Get(l, "data")) });
+            rows.Add(new string[] { Str(Get(l, "layer")), Str(Get(l, "name")), Str(Get(l, "state")), js.Serialize(Get(l, "data")) });
             src.Add(l);
         }
         bool same = rows.Count == lvLayers.Items.Count;
         for (int i = 0; same && i < rows.Count; i++)
-            for (int c = 0; c < 5; c++)
+            for (int c = 0; c < 4; c++)
                 if (lvLayers.Items[i].SubItems[c].Text != rows[i][c]) same = false;
         if (!same)
         {
@@ -683,7 +679,7 @@ class MainForm : Form
             {
                 ListViewItem it = new ListViewItem(rows[i]);
                 it.Tag = src[i];
-                if (rows[i][3] == "playing") it.BackColor = Theme.Playing;
+                if (rows[i][2] == "playing") it.BackColor = Theme.Playing;
                 lvLayers.Items.Add(it);
             }
         }
@@ -699,7 +695,7 @@ class MainForm : Form
         return s.Length > 0 && s.Length < 9;
     }
 
-    // The row of the layer named in the Layer box, or null when nothing is loaded there.
+    // The row of the layer (number or graphic name) in the Layer box, or null when nothing is loaded there.
     ListViewItem TargetRow()
     {
         string t = cbLayer.Text.Trim();
@@ -722,12 +718,12 @@ class MainForm : Form
         if (row != null)
         {
             string gid = Str(Get(row.Tag as Dictionary<string, object>, "graphicId"));
-            lblTarget.Text = "Layer " + row.Text + " has \"" + row.SubItems[2].Text + "\". " +
+            lblTarget.Text = "Layer " + row.Text + " has \"" + row.SubItems[1].Text + "\". " +
                 (gid == SelectedGraphicId() ? "Load starts it again." : "Load replaces it; the fields below are for another graphic.");
         }
         else if (t == "") lblTarget.Text = "Load puts the graphic on a new layer, in front of the others.";
         else if (IsNumber(t)) lblTarget.Text = "Layer " + t + " is empty. Load puts the graphic there.";
-        else lblTarget.Text = "Nothing is loaded on \"" + t + "\". Load puts the graphic there; a new name gets a new layer.";
+        else lblTarget.Text = "No graphic named \"" + t + "\" is on a layer. Use a layer number.";
     }
 
     void FillLayerBox()
@@ -736,46 +732,38 @@ class MainForm : Form
         bool was = filling;
         filling = true;
         cbLayer.Items.Clear();
-        foreach (ListViewItem it in lvLayers.Items) cbLayer.Items.Add(it.SubItems[1].Text != "" ? it.SubItems[1].Text : it.Text);
+        foreach (ListViewItem it in lvLayers.Items) cbLayer.Items.Add(it.Text);
         cbLayer.Text = t;
         filling = was;
     }
 
-    // Asks the server which layers and names are in use and hands back the names and the number for a new
-    // layer: in front of everything. Numbers a name points to are kept free, also when that layer is empty.
-    void FindFreeLayer(Action<Dictionary<string, object>, int> done)
+    // Asks the server which layers are in use and hands back the number for a new layer, in front of
+    // everything: -1 when all are taken, 0 when the request failed.
+    void FindFreeLayer(Action<int> done)
     {
         string path = ChanPath("layers");
         Call("GET", path, null, true, delegate (Result r)
         {
-            if (!r.Ok) { ShowResult("GET " + path, r); done(null, -1); return; }
-            List<object> layers = Arr(js.DeserializeObject(r.Text));
-            Call("GET", path + "/names", null, true, delegate (Result n)
-            {
-                // A server without layer names answers 404 here; new numbered layers still work.
-                Dictionary<string, object> names = (n.Ok ? Obj(js.DeserializeObject(n.Text)) : null) ?? new Dictionary<string, object>();
-                HashSet<int> used = new HashSet<int>();
-                foreach (object o in layers) used.Add(Convert.ToInt32(Get(Obj(o), "layer")));
-                foreach (object o in names.Values) used.Add(Convert.ToInt32(o));
-                int num = 1;
-                foreach (int u in used) num = Math.Max(num, u + 1);
-                if (num > 99) { num = 1; while (used.Contains(num)) num++; }   // 99 is taken: the lowest free one
-                done(names, num > 99 ? -1 : num);
-            });
+            if (!r.Ok) { ShowResult("GET " + path, r); done(0); return; }
+            HashSet<int> used = new HashSet<int>();
+            foreach (object o in Arr(js.DeserializeObject(r.Text))) used.Add(Convert.ToInt32(Get(Obj(o), "layer")));
+            int num = 1;
+            foreach (int u in used) num = Math.Max(num, u + 1);
+            if (num > 99) { num = 1; while (used.Contains(num)) num++; }   // 99 is taken: the lowest free one
+            done(num > 99 ? -1 : num);
         });
     }
 
-    void NoFreeLayer(Dictionary<string, object> names)
+    void NoFreeLayer(int num)
     {
-        if (names != null) Tell("All layers (1-99) are in use. Clear one first.");
+        if (num < 0) Tell("All layers (1-99) are in use. Clear one first.");
     }
 
     void DoNewLayer()
     {
-        FindFreeLayer(delegate (Dictionary<string, object> names, int num)
+        FindFreeLayer(delegate (int num)
         {
-            if (num < 0) { NoFreeLayer(names); return; }
-            tbAlias.Text = "";
+            if (num <= 0) { NoFreeLayer(num); return; }
             cbLayer.Text = num.ToString();
         });
     }
@@ -824,9 +812,7 @@ class MainForm : Form
         if (lvLayers.SelectedItems.Count == 0) return;
         Dictionary<string, object> l = lvLayers.SelectedItems[0].Tag as Dictionary<string, object>;
         if (l == null) return;
-        string ln = Str(Get(l, "layerName"));
-        cbLayer.Text = ln != "" ? ln : Str(Get(l, "layer"));
-        tbAlias.Text = ln;
+        cbLayer.Text = Str(Get(l, "layer"));
         string gid = Str(Get(l, "graphicId"));
         int idx = graphics.FindIndex(delegate (Dictionary<string, object> g) { return Str(Get(g, "id")) == gid; });
         if (idx >= 0)
@@ -958,24 +944,6 @@ class MainForm : Form
 
     string LayerPath(string op) { return ChanPath("layers/" + Uri.EscapeDataString(cbLayer.Text.Trim()) + "/" + op); }
 
-    // Names the layer shown in the Layer box (by number, or by its current name). An empty name removes it.
-    void DoSetName()
-    {
-        string cur = cbLayer.Text.Trim();
-        int num = -1;
-        if (!int.TryParse(cur, out num))
-            foreach (ListViewItem it in lvLayers.Items)
-                if (string.Equals(it.SubItems[1].Text, cur, StringComparison.OrdinalIgnoreCase)) num = Convert.ToInt32(it.Text);
-        if (num < 0) { Tell("Type a layer number (or pick a layer in the list) to name it."); return; }
-        Dictionary<string, object> body = new Dictionary<string, object>();
-        body["name"] = tbAlias.Text.Trim();
-        Call("POST", ChanPath("layers/" + num + "/name"), js.Serialize(body), false, delegate (Result r)
-        {
-            if (r.Ok && tbAlias.Text.Trim() != "") cbLayer.Text = tbAlias.Text.Trim();
-            Poll();
-        });
-    }
-
     void After(Result r) { Poll(); }
 
     void DoLoad(bool play)
@@ -993,6 +961,8 @@ class MainForm : Form
         if (loading) return;            // a double click must not make two layers
         loading = true;
         string box = cbLayer.Text.Trim();
+        // a graphic name is only good when a layer already holds it
+        if (box != "" && !IsNumber(box) && TargetRow() == null) { loading = false; Tell("No graphic named \"" + box + "\" is on a layer. Use a layer number."); return; }
         Action<string> send = delegate (string layer)
         {
             string path = ChanPath("layers/" + Uri.EscapeDataString(layer) + "/");
@@ -1008,15 +978,10 @@ class MainForm : Form
                 Poll();
             });
         };
-        if (IsNumber(box)) { send(box); return; }
-        // No number: an existing name is used as it is, a new name (or none) gets a new layer.
-        FindFreeLayer(delegate (Dictionary<string, object> names, int num)
+        if (box != "") { send(box); return; }
+        FindFreeLayer(delegate (int num)
         {
-            if (names != null)
-                foreach (string n in names.Keys)
-                    if (string.Equals(n, box, StringComparison.OrdinalIgnoreCase)) { send(box); return; }
-            if (num < 0) { loading = false; NoFreeLayer(names); return; }
-            if (box != "") body["layerName"] = box;
+            if (num <= 0) { loading = false; NoFreeLayer(num); return; }
             send(num.ToString());
         });
     }
@@ -1505,7 +1470,7 @@ class MainForm : Form
             if (cbSdi.Checked || live)
             {
                 string q = "Apply these settings to keyer " + channel + " on " + m.BaseUrl() + "?\n";
-                if (live) q += "\nOutputs of this keyer are running; they stop and start again, which shows on air.";
+                if (live) q += "\nOutputs of this keyer are running; the ones whose settings change stop and start again, which shows on air.";
                 if (cbSdi.Checked) q += "\nSDI will be ON:  " + cbFill.Text + (Id(cbKey) == "dual" ? "  and  " + cbKeyDev.Text : "");
                 if (!Ask(q)) return;
             }

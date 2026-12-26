@@ -1,0 +1,77 @@
+# Builds the Mac app and its DMG, installs it from the DMG and tests it.
+# A tag such as v0.1.11-macos.1 also makes a draft pre-release with the DMG attached.
+name: macOS
+on:
+  push:
+    branches: [macos-port]
+    tags: ['v*-macos.*']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CEF_NAME: cef_binary_156.0.35+gee5e2fa+chromium-156.0.8078.149_macosarm64_minimal
+  CEF_SHA1: 14032aaff696366d738ad54868cb7e52f4c610cb
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/cef
+          key: ${{ env.CEF_NAME }}
+      - name: Get Chromium (CEF) and libraries
+        run: |
+          brew list nlohmann-json >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install nlohmann-json
+          if [ ! -d ~/cef/current ]; then
+            mkdir -p ~/cef && cd ~/cef
+            curl -fsSL --retry 3 -o cef.tar.xz "https://cef-builds.spotifycdn.com/${CEF_NAME//+/%2B}.tar.xz"
+            echo "$CEF_SHA1  cef.tar.xz" | shasum -a 1 -c -
+            tar xf cef.tar.xz && rm cef.tar.xz && mv "$CEF_NAME" current
+          fi
+      - name: Build
+        run: |
+          V=$(sed -n 's/.*webkeyer_\([0-9.]*\)_amd64.deb.*/\1/p' README.md | head -1)
+          [ "$GITHUB_REF_TYPE" = tag ] && SUFFIX="${GITHUB_REF_NAME#v"$V"-}" || SUFFIX=dev
+          echo "VERSION=$V" >> "$GITHUB_ENV"; echo "DMG=WebKeyer-$V-$SUFFIX.dmg" >> "$GITHUB_ENV"
+          set -o pipefail
+          VERSION=$V bash build-mac.sh 2>&1 | tee build.log || {
+            echo "::error title=build::$(grep -E 'error:|not found|failed' build.log | head -15 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
+      - name: Make the DMG
+        run: |
+          mkdir -p dmg out && ditto build/mac/WebKeyer.app dmg/WebKeyer.app && ln -s /Applications dmg/Applications
+          for i in 1 2 3; do hdiutil create -volname WebKeyer -srcfolder dmg -ov -format UDZO "out/$DMG" && break; sleep 5; done
+          cd out && shasum -a 256 "$DMG" > "$DMG.sha256" && cat "$DMG.sha256"
+      - name: Install from the DMG and test
+        run: |
+          mkdir -p mnt && hdiutil attach "out/$DMG" -mountpoint mnt -nobrowse -readonly
+          ditto mnt/WebKeyer.app /Applications/WebKeyer.app && hdiutil detach mnt
+          codesign --verify --deep --strict /Applications/WebKeyer.app
+          python3 tools/ci/test_mac.py /Applications/WebKeyer.app "$VERSION"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: webkeyer-mac
+          path: |
+            out/
+            test-out/
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: webkeyer-mac
+          path: dl
+      - name: Draft pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" dl/out/* --verify-tag --draft --prerelease \
+            --title "WebKeyer ${V%%-*} for macOS (pre-release)" --notes-file packaging/macos/release-notes.md

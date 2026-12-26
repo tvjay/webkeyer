@@ -7,7 +7,6 @@
 
 #include <cerrno>
 #include <cstdint>
-#include <cstring>
 #include <fstream>
 #include <vector>
 
@@ -72,11 +71,12 @@ bool extractZip(const std::string& d, const std::string& dest, std::string& err,
   if (count > maxEntries) return err = "too many files in the zip", false;
 
   size_t total = 0, p = cdOff;
-  std::vector<char> out;
+  std::vector<char> out(1 << 16);
   for (uint16_t e = 0; e < count; ++e) {
     if (p + 46 > d.size() || rd32(d, p) != 0x02014b50) return err = "damaged zip central directory", false;
     uint16_t flags = rd16(d, p + 8), method = rd16(d, p + 10);
     uint32_t csize = rd32(d, p + 20), usize = rd32(d, p + 24);
+    uint32_t wantCrc = rd32(d, p + 16);
     uint16_t nlen = rd16(d, p + 28), xlen = rd16(d, p + 30), clen = rd16(d, p + 32);
     uint16_t madeBy = rd16(d, p + 4);
     uint32_t extAttr = rd32(d, p + 38), lho = rd32(d, p + 42);
@@ -104,29 +104,41 @@ bool extractZip(const std::string& d, const std::string& dest, std::string& err,
     size_t dataOff = (size_t)lho + 30 + rd16(d, lho + 26) + rd16(d, lho + 28);
     if (dataOff + csize > d.size()) return err = "damaged zip entry " + rel, false;
 
-    out.assign(usize, 0);
+    if (method != 0 && method != 8) return err = "unsupported compression in " + rel + " (only stored and deflate)", false;
+    if (method == 0 && csize != usize) return err = "damaged zip entry " + rel, false;
+    if (!mkdirs(dest, rel)) return err = "cannot create folder for " + rel, false;
+    std::ofstream f(dest + "/" + rel, std::ios::binary | std::ios::trunc);
+    if (!f) return err = "cannot write " + rel, false;
+    // Written piece by piece: the size an entry claims is never allocated, and never exceeded.
+    uLong crc = crc32(0, nullptr, 0);
+    size_t got = 0;
+    auto put = [&](const char* p, size_t n) {
+      got += n;
+      crc = crc32(crc, (const Bytef*)p, (uInt)n);
+      return got <= usize && (bool)f.write(p, (std::streamsize)n);
+    };
     if (method == 0) {
-      if (csize != usize) return err = "damaged zip entry " + rel, false;
-      if (usize) memcpy(out.data(), d.data() + dataOff, usize);
-    } else if (method == 8) {
+      if (!put(d.data() + dataOff, usize)) return err = "cannot write " + rel, false;
+    } else {
       z_stream z{};
       if (inflateInit2(&z, -MAX_WBITS) != Z_OK) return err = "zlib error", false;
       z.next_in = (Bytef*)(d.data() + dataOff);
       z.avail_in = csize;
-      z.next_out = (Bytef*)out.data();
-      z.avail_out = usize;
-      int rc = inflate(&z, Z_FINISH);
-      size_t got = z.total_out;
+      int rc = Z_OK;
+      bool ok = true;
+      while (ok && rc == Z_OK) {
+        z.next_out = (Bytef*)out.data();
+        z.avail_out = (uInt)out.size();
+        rc = inflate(&z, Z_NO_FLUSH);
+        ok = put(out.data(), out.size() - z.avail_out);
+      }
       inflateEnd(&z);
-      if (rc != Z_STREAM_END || got != usize) return err = "cannot decompress " + rel, false;
-    } else {
-      return err = "unsupported compression in " + rel + " (only stored and deflate)", false;
+      if (!f) return err = "cannot write " + rel, false;
+      if (!ok || rc != Z_STREAM_END || got != usize) return err = "cannot decompress " + rel, false;
     }
-    if (crc32(0, (const Bytef*)out.data(), usize) != rd32(d, p - (46 + nlen + xlen + clen) + 16))
-      return err = "checksum mismatch in " + rel, false;
-    if (!mkdirs(dest, rel)) return err = "cannot create folder for " + rel, false;
-    std::ofstream f(dest + "/" + rel, std::ios::binary | std::ios::trunc);
-    if (!f || !f.write(out.data(), (std::streamsize)usize)) return err = "cannot write " + rel, false;
+    if (crc != wantCrc) return err = "checksum mismatch in " + rel, false;
+    f.close();
+    if (!f) return err = "cannot write " + rel, false;
   }
   return true;
 }

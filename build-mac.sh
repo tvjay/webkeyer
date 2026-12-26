@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 tvjay
 # Builds WebKeyer as a macOS (Apple silicon) app bundle: build/mac/WebKeyer.app
-#   DECKLINK_SDK_DIR  Blackmagic DeckLink SDK folder (contains Mac/include), default ~/Downloads/Blackmagic DeckLink SDK 16.0
+#   DECKLINK_SDK_DIR  Blackmagic DeckLink SDK folder (contains Mac/include), default third_party/decklink
 #   CEF_DIR           CEF binary distribution "macosarm64 minimal" (default ~/cef/current)
 #   VERSION           version string (default dev)
 # Needs: Xcode command line tools, cmake, nlohmann-json (brew install cmake nlohmann-json).
 set -euo pipefail
 export PATH="/opt/homebrew/bin:$PATH"
 cd "$(dirname "$0")"
-SDK="${DECKLINK_SDK_DIR:-$HOME/Downloads/Blackmagic DeckLink SDK 16.0}/Mac/include"
+SDK="${DECKLINK_SDK_DIR:-third_party/decklink}/Mac/include"
 CEF="${CEF_DIR:-$HOME/cef/current}"
 BREW="$(brew --prefix 2>/dev/null || echo /opt/homebrew)"
 VERSION="${VERSION:-dev}"

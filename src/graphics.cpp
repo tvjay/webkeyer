@@ -5,11 +5,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <strings.h>
 #include <filesystem>
 #include <fstream>
 #include <random>
 #include <regex>
 
+#include "image_host.h"
 #include "page_host.h"
 #include "util.h"
 #include "zip.h"
@@ -194,12 +197,9 @@ void GraphicsStore::scan() {
 
 bool GraphicsStore::upload(const std::string& zip, const std::string& fileName, std::vector<Graphic>& added, std::string& err) {
   std::lock_guard<std::mutex> ul(uploadMu_);
-  std::mt19937_64 rng{std::random_device{}()};
-  std::string tmpName = ".upload-" + std::to_string(rng());
+  std::string tmpName;
+  if (!makeTemp(tmpName, err)) return false;
   fs::path tmp = fs::path(root_) / tmpName;
-  std::error_code ec;
-  fs::create_directories(tmp, ec);
-  if (ec) return err = "cannot create " + tmp.string() + ": " + ec.message(), false;
   TempDir cleanup{tmp};   // after the final rename there is nothing left there to delete
   auto fail = [&](const std::string& m) {
     err = m;
@@ -214,6 +214,17 @@ bool GraphicsStore::upload(const std::string& zip, const std::string& fileName, 
     return fail(firstErr.empty() ? "no OGraf manifest (*.ograf.json) found in " + fileName : "not a usable OGraf graphic: " + firstErr);
   std::string pkg = slug(found[0].manifest.value("id", found[0].manifest.value("name", fileName)));
   return install(tmpName, pkg, fileName, added, err);
+}
+
+// Creates an empty hidden folder <root>/<tmpName> to prepare a package in.
+bool GraphicsStore::makeTemp(std::string& tmpName, std::string& err) const {
+  std::mt19937_64 rng{std::random_device{}()};
+  tmpName = ".upload-" + std::to_string(rng());
+  fs::path tmp = fs::path(root_) / tmpName;
+  std::error_code ec;
+  fs::create_directories(tmp, ec);
+  if (ec) return err = "cannot create " + tmp.string() + ": " + ec.message(), false;
+  return true;
 }
 
 // Moves the prepared folder <root>/<tmpName> into place as package <pkg>, replacing an older copy, and registers
@@ -315,16 +326,74 @@ bool GraphicsStore::addPage(const json& spec, std::vector<Graphic>& added, std::
                    {"schema", {{"type", "object"}, {"properties", props}}}};
 
   std::lock_guard<std::mutex> ul(uploadMu_);
-  std::mt19937_64 rng{std::random_device{}()};
-  std::string tmpName = ".upload-" + std::to_string(rng());
+  std::string tmpName;
+  if (!makeTemp(tmpName, err)) return false;
   fs::path tmp = fs::path(root_) / tmpName;
-  std::error_code ec;
-  fs::create_directories(tmp, ec);
-  if (ec) return err = "cannot create " + tmp.string() + ": " + ec.message(), false;
   TempDir cleanup{tmp};
   std::ofstream(tmp / "graphic.mjs", std::ios::binary) << kPageHostModule;
   std::ofstream(tmp / (pkg + ".ograf.json"), std::ios::binary) << manifest.dump(2, ' ', false, json::error_handler_t::replace);
   return install(tmpName, pkg, name + " (web page)", added, err);
+}
+
+bool GraphicsStore::addImage(const std::string& png, const std::string& fileName, std::vector<Graphic>& added, std::string& err) {
+  // PNG or JPEG, told apart by the first bytes; the picture's size is read from the header (1920x1080 fills the frame).
+  static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+  auto u8 = [&](size_t o) { return (uint32_t)(uint8_t)png[o]; };
+  uint32_t w = 0, h = 0;
+  std::string ext;
+  if (png.size() >= 33 && memcmp(png.data(), sig, 8) == 0) {
+    ext = "png";
+    w = (u8(16) << 24) | (u8(17) << 16) | (u8(18) << 8) | u8(19);
+    h = (u8(20) << 24) | (u8(21) << 16) | (u8(22) << 8) | u8(23);
+  } else if (png.size() >= 4 && u8(0) == 0xFF && u8(1) == 0xD8 && u8(2) == 0xFF) {
+    ext = "jpg";
+    // Walk the marker segments to the start-of-frame one (SOF0..SOF15 except DHT, JPG and DAC).
+    size_t o = 2;
+    while (o + 9 < png.size()) {
+      if (u8(o) != 0xFF) { ++o; continue; }
+      uint32_t m = u8(o + 1);
+      if (m == 0xFF) { ++o; continue; }
+      if (m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) { o += 2; continue; }
+      uint32_t len = (u8(o + 2) << 8) | u8(o + 3);
+      if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
+        h = (u8(o + 5) << 8) | u8(o + 6);
+        w = (u8(o + 7) << 8) | u8(o + 8);
+        break;
+      }
+      if (len < 2) break;
+      o += 2 + len;
+    }
+  } else {
+    return err = fileName + " is not a PNG or JPG image", false;
+  }
+  if (w == 0 || h == 0 || w > 16384 || h > 16384) return err = fileName + ": the picture size is not usable", false;
+
+  std::string base = fileName;
+  size_t slash = base.find_last_of("/\\");
+  if (slash != std::string::npos) base = base.substr(slash + 1);
+  for (const char* e : {".png", ".jpeg", ".jpg"}) {
+    size_t n = strlen(e);
+    if (base.size() > n && strcasecmp(base.c_str() + base.size() - n, e) == 0) { base.resize(base.size() - n); break; }
+  }
+  if (base.size() > 80) base.resize(80);
+  if (base.empty()) base = "Image";
+  std::string pkg = "image-" + slug(base);
+  json manifest = json::parse(kImageManifest);
+  manifest["id"] = pkg;
+  manifest["name"] = base;
+  manifest["description"] = "Image " + fileName + " (" + std::to_string(w) + "x" + std::to_string(h) + ") shown full screen with a fade.";
+  manifest["v_kind"] = "image";
+  manifest["schema"]["properties"]["image"]["default"] = "image." + ext;
+
+  std::lock_guard<std::mutex> ul(uploadMu_);
+  std::string tmpName;
+  if (!makeTemp(tmpName, err)) return false;
+  fs::path tmp = fs::path(root_) / tmpName;
+  TempDir cleanup{tmp};
+  std::ofstream(tmp / "graphic.mjs", std::ios::binary) << kImageModule;
+  std::ofstream(tmp / ("image." + ext), std::ios::binary).write(png.data(), (std::streamsize)png.size());
+  std::ofstream(tmp / (pkg + ".ograf.json"), std::ios::binary) << manifest.dump(2, ' ', false, json::error_handler_t::replace);
+  return install(tmpName, pkg, fileName, added, err);
 }
 
 bool GraphicsStore::removePackage(const std::string& package, std::string& err) {

@@ -1,24 +1,19 @@
 # WebKeyer
 
-**Broadcast graphics from the web, straight onto your SDI, NDI and OMT outputs.**
+**HTML graphics for live TV: SDI key and fill, NDI and OMT.**
 
-WebKeyer plays [EBU OGraf](https://ograf.ebu.io/) HTML5 graphics (lower thirds, tickers, scoreboards, clocks, bugs)
-with full transparency. It renders them off-screen in Chromium and delivers the same picture three ways at once:
+WebKeyer plays [EBU OGraf](https://ograf.ebu.io/) graphics such as lower thirds, scoreboards and bugs, and sends them to
+your production switcher as SDI key and fill from a Blackmagic DeckLink card. The same picture also goes out over NDI and
+OMT with alpha, or to OBS and vMix as a browser source. It runs on Debian 13, and you control it from a web page or the
+HTTP API.
 
-* **SDI fill + key** on Blackmagic DeckLink cards, for a vision mixer's keyer;
-* **NDI** with alpha, one source per channel (OBS, vMix, Studio Monitor and any NDI receiver);
-* **Open Media Transport (OMT)** with alpha, one source per channel (for example the OBS OMT plugin).
+![WebKeyer control page with a lower third, a scoreboard and a live bug on air](screenshots/webkeyer-control.png)
 
-It runs as a service on Debian 13. You drop OGraf `.zip` packages onto its web page (port 8400), pick a graphic, fill
-in its fields and press **Take**, or drive everything from the HTTP API. Several layers can be on air at once, a
-keyer has a live preview (key + fill, key only or fill only), and a browser-source URL lets OBS or vMix mirror the
-picture without any capture hardware.
+*Control page: graphics library, live preview, and the fields of the selected graphic.*
 
-![WebKeyer control page: graphics library, live program preview with the SDI, NDI and OMT output status, and the fields of the selected Lower third](screenshots/webkeyer-page.png)
+![WebKeyer settings page with the SDI output options](screenshots/webkeyer-settings.png)
 
-*The control page: your graphics on the left, the live program preview and what is on air in the middle, and the
-fields of the selected graphic with Take, Load, Update, Stop and Clear on the right. The pills along the top show the
-running outputs.*
+*Output settings: SDI, NDI and OMT for each channel.*
 
 ## Requirements
 
@@ -64,9 +59,9 @@ OGraf .zip ──upload──► library (/var/lib/webkeyer/graphics)
 
 ## Operating
 
-1. **Output settings** → video format, *Two outputs* (or *Card keyer*), fill and key connectors, **Output on**, Apply.
+1. **Output settings** → video format, *Separate key and fill* (or *Internal keyer*), fill and key connectors, **Output on**, **Save**.
    Connectors another program is already using (as the DeckLink driver reports) are marked and can't be picked.
-2. **Upload** (or drop) an OGraf `.zip` from OGraf Studio or any OGraf v1 graphic.
+2. **Upload** (or drop) an OGraf `.zip` from OGraf Studio or any OGraf v1 graphic, or a `.png` / `.jpg` picture. A picture becomes a full screen graphic of its own (named after the file) with fade and opacity fields; uploading the same file name again replaces it.
 3. Pick the graphic, set the layer and the fields (built from the graphic's schema), then **Take** (load + play).
    *Take* on a graphic that is already on air updates it in place. **Load** cues it without playing.
    **Update**, **Stop** (animates out), **Clear** (removes it). Multi-step graphics: *Play* again = next step.
@@ -125,7 +120,7 @@ The browser-source page (`output.html`) plays the same layer sounds, so OBS and 
 ## Install (Debian 13)
 
 ```
-sudo apt install ./webkeyer_0.1.4_amd64.deb
+sudo apt install ./webkeyer_0.1.11_amd64.deb
 ```
 
 Needs Blackmagic Desktop Video (`desktopvideo`) and, for GPU WebGL, the NVIDIA Vulkan driver (`nvidia-vulkan-icd`).
@@ -139,25 +134,27 @@ On Debian 13 with g++, cmake, zlib1g-dev, nlohmann-json3-dev, the DeckLink SDK a
 
 ```
 DECKLINK_SDK_DIR=~/LinuxSDK CEF_DIR=~/cef/cef_binary_..._linux64_minimal ./build.sh   # build/dist/
-VERSION=0.1.4 ./packaging/build-deb.sh                                                 # build/webkeyer_0.1.4_amd64.deb
+VERSION=0.1.11 ./packaging/build-deb.sh                                                 # build/webkeyer_0.1.11_amd64.deb
 ```
 
 Run a test copy without installing: `build/dist/webkeyer --port 8401 --state /tmp/wk --www build/dist/www`.
 
-The DeckLink SDK and CEF are not part of this repository; download them yourself under their own licences.
+The Linux DeckLink SDK and CEF are not part of this repository; download them yourself under their own licenses.
 
 ## macOS (Apple silicon)
 
 WebKeyer also builds as a Mac app: the same control page and renderer, with SDI through a DeckLink card (Blackmagic
 Desktop Video installed) and an extra **Display** output, a full-screen window on any display or adapter (fill on one
-display, optionally the key as grey on a second). NDI and OMT are not built on macOS yet.
+display, optionally the key as gray on a second). NDI and OMT are not built on macOS yet.
 
-Needs the Xcode command line tools, `brew install cmake nlohmann-json`, the DeckLink SDK (macOS) and a CEF
-"macosarm64 minimal" distribution:
+Needs the Xcode command line tools, `brew install cmake nlohmann-json` and a CEF "macosarm64 minimal" distribution. The
+DeckLink SDK's Mac include files are in `third_party/decklink`:
 
 ```
-DECKLINK_SDK_DIR="~/Downloads/Blackmagic DeckLink SDK 16.0" CEF_DIR=~/cef/current ./build-mac.sh   # build/mac/WebKeyer.app
+CEF_DIR=~/cef/current VERSION=0.1.11 ./build-mac.sh   # build/mac/WebKeyer.app
 ```
+
+GitHub Actions (`.github/workflows/macos.yml`) builds the app and its DMG, and tests it, on every push to the Mac branch.
 
 The app has a Dock icon and a menu bar item (open the control page, output settings, quit). Settings and graphics
 live in `~/Library/Application Support/WebKeyer`. The bundle is ad-hoc signed; sign it with a Developer ID and notarize
@@ -172,16 +169,14 @@ it before giving it to others. The web page listens on port 8400 on all interfac
 | POST | `/api/devices/keyer-profile` | switch the card to full duplex for the card keyer: `{confirm: true, card}` (`card` = `cardId`, only needed with several cards). Answers `restarting: true` when WebKeyer restarts |
 | POST | `/api/devices/dual-profile` | the same, to half duplex for two outputs |
 | GET | `/api/graphics` | library |
-| POST | `/api/graphics?name=file.zip` | the zip as the request body |
+| POST | `/api/graphics?name=file.zip` | the zip as the request body; a name ending in `.png`, `.jpg` or `.jpeg` imports a picture as a full screen graphic |
 | POST | `/api/pages` | add a web page (URL) as a graphic: `{name, url, width, height, x, y, scale, transition: fade\|cut, reloadMinutes, fields}`. `{{field}}` in the url is filled from `fields` (name -> default). The same name replaces the earlier page. It then loads like any graphic (`graphicId` from `/api/graphics`, `kind: "page"`) |
 | DELETE | `/api/graphics/<package>` | |
 | POST | `/api/channels` | add a channel |
 | PUT | `/api/channels/<n>/settings` | `{label, outputEnabled, ndi:{enabled, name}, omt:{enabled, name}, output:{mode, keyMode: dual\|keyer\|fill, fillDevice, keyDevice, premultiplied, keyerLevel}}` |
 | DELETE | `/api/channels/<n>` | |
 | POST | `/api/channels/<n>/layers/<layer>/load` | `{graphicId, data, play}` |
-| POST | `/api/channels/<n>/layers/<layer>/name` | `{name}`: call this layer by name from now on (1-32 letters, digits, `-` `_`, not only digits). An empty name removes it. A name belongs to one layer; reusing it moves it. `load` also takes `layerName` |
-| GET | `/api/channels/<n>/layers/names` | the names in use on this channel and the layer number each points to |
-| GET | `/api/channels/<n>/layers` | every loaded layer: graphic, fields (`data`), `state` (loaded, playing, stopped), `layerName` when it has one |
+| GET | `/api/channels/<n>/layers` | every loaded layer: graphic, fields (`data`), `state` (loaded, playing, stopped) |
 | GET | `/api/channels/<n>/layers/<layer>` | one layer, plus the graphic's field `schema` and `customActions` |
 | POST | `/api/channels/<n>/layers/<layer>/on` | `{data, skipAnimation}`: optional field changes, then bring it on air. Does nothing more if it is already on air |
 | POST | `/api/channels/<n>/layers/<layer>/off` | `{skipAnimation}`: animate out; the graphic stays loaded, `on` brings it back. Does nothing if it is not on air |
@@ -192,7 +187,7 @@ it before giving it to others. The web page listens on port 8400 on all interfac
 | POST | `/api/channels/<n>/layers/<layer>/clear` | |
 | POST | `/api/channels/<n>/clear` | clears every layer |
 | GET | `/api/channels/<n>/preview?w=640` | raw RGBA (straight alpha), size in `X-Width` / `X-Height`; add `&since=<X-Frame of the last answer>` to get an empty answer with `X-Unchanged: 1` while the picture is the same |
-| GET | `/api/channels/<n>/mirror?since=0&epoch=` | the commands that rebuild the current picture; used by the browser-source page |
+| GET | `/api/channels/<n>/mirror?since=0&epoch=&wait=` | the commands that rebuild the current picture; with `wait` (ms, at most 10000) the answer comes as soon as there is something new; used by the browser-source page |
 | GET | `/api/health` | short status for monitoring: ok, version, per channel output state and what is on air |
 
 **Browser source (OBS, vMix, ...):** the **Copy URL** button on the control page copies `http://<server>:8400/output.html?channel=<n>`.
@@ -213,9 +208,9 @@ GET /api/channels/1/layers/1/on?headline=Alex%20Morgan        set it and bring l
 GET /api/channels/1/layers/1/off                              take layer 1 off air
 ```
 
-**Layer names:** anywhere a layer number goes in a URL, a name works too (`/api/channels/1/layers/lowerthird/on`, case
-does not matter). Names are kept across restarts (`layernames.json` in the state folder), so they can stay set while the
-layer itself is empty; the layer's graphic is gone after a restart, as before.
+**Layer or graphic name:** anywhere a layer number goes in a URL, the name of the graphic on a layer works too
+(`/api/channels/1/layers/Lower%20third/off`, case does not matter). It answers 404 when no layer holds that graphic
+(so `load` onto an empty layer needs a number) and 409 when more than one does.
 
 Typical sequence for a lower third on layer 1: `load` once (cued, nothing on air), then `on` with the name, `update` for
 the next name while it is on air, `off` when done. `GET /api/channels/<n>/layers/<layer>` lists the field names.
@@ -232,11 +227,11 @@ Example: `curl -X POST -d '{"graphicId":"<id>","data":{"headline":"Alex Morgan"}
 * SDI embedded audio is on the fill output only; the key output carries none.
 * OGraf non-real-time rendering (`goToTime`, `setActionsSchedule`) is not used: WebKeyer plays graphics live.
 
-## Licence
+## License
 
 WebKeyer is free software under the [GNU General Public License v3.0 or later](LICENSE).
-The packages it builds bundle the Chromium Embedded Framework (BSD licence) and Chromium (see the CREDITS file shipped
-with them), and the DeckLink API dispatch code from the Blackmagic DeckLink SDK under Blackmagic's SDK licence.
+The packages it builds bundle the Chromium Embedded Framework (BSD license) and Chromium (see the CREDITS file shipped
+with them), and the DeckLink API dispatch code from the Blackmagic DeckLink SDK under Blackmagic's SDK license.
 DeckLink and Desktop Video are trademarks of Blackmagic Design; WebKeyer is not affiliated with Blackmagic Design or the EBU.
 
 ## Web pages as graphics

@@ -80,5 +80,6 @@ class HttpServer {
   std::atomic<int> active_{0};
   std::mutex connMu_;
   std::set<int> conns_;  // open connections, so stop() can wake the idle ones
+  std::atomic<size_t> bodyBytes_{0};   // big request bodies held in memory right now, all together at most maxBody_
   static constexpr int kMaxConnections = 64;
 };
