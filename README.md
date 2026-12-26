@@ -7,6 +7,10 @@ your production switcher as SDI key and fill from a Blackmagic DeckLink card. Th
 OMT with alpha, or to OBS and vMix as a browser source. It runs on Debian 13, and you control it from a web page or the
 HTTP API.
 
+**Mac builds are in testing.** Get the Apple silicon pre-release from the
+[releases page](https://github.com/tvjay/webkeyer/releases). It has no NDI or OMT yet, and its DeckLink output has not been
+tested with a card.
+
 ![WebKeyer control page with a lower third, a scoreboard and a live bug on air](screenshots/webkeyer-control.png)
 
 *Control page: graphics library, live preview, and the fields of the selected graphic.*
@@ -17,7 +21,7 @@ HTTP API.
 
 ## Requirements
 
-* Debian 13 (trixie), x86-64
+* Debian 13 (trixie), x86-64 (Mac, in testing: Apple silicon with macOS 13 or later)
 * A Blackmagic DeckLink card with SDI outputs and Blackmagic Desktop Video (driver) installed
 * For WebGL graphics: a GPU with a Vulkan driver (tested with NVIDIA, `nvidia-vulkan-icd`). Without one, set
   `"gpu": false` and WebKeyer renders on the CPU (fine for plain HTML/CSS graphics, heavy for shaders).
