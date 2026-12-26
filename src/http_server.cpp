@@ -99,6 +99,21 @@ bool constEq(const std::string& a, const std::string& b) {
   return d == 0;
 }
 
+// A big request body's share of the memory all of them may use together; given back when the request is done.
+struct BodyShare {
+  std::atomic<size_t>& used;
+  size_t n = 0;
+  bool take(size_t want, size_t limit) {
+    if (used.fetch_add(want) + want > limit) {
+      used -= want;
+      return false;
+    }
+    n = want;
+    return true;
+  }
+  ~BodyShare() { used -= n; }
+};
+
 // The value of one cookie from a "Cookie:" header, or "".
 std::string cookieValue(const std::string& header, const std::string& name) {
   size_t pos = 0;
@@ -303,12 +318,19 @@ void HttpServer::serve(int fd, const std::string& peer) {
 
   std::string buf;
   char tmp[65536];
+  using Clock = std::chrono::steady_clock;
   for (int keep = 0; keep < 100 && running_; ++keep) {
+    BodyShare share{bodyBytes_};
     size_t hdrEnd;
+    // The socket timeout starts again with every byte, so a whole request gets a time limit as well.
+    bool begun = !buf.empty();
+    auto t0 = Clock::now();
     while ((hdrEnd = buf.find("\r\n\r\n")) == std::string::npos) {
       if (buf.size() > 32768) return;
       ssize_t n = recv(fd, tmp, sizeof tmp, 0);
       if (n <= 0) return;
+      if (!begun) begun = true, t0 = Clock::now();
+      if (Clock::now() - t0 > std::chrono::seconds(20)) return;
       buf.append(tmp, (size_t)n);
     }
     HttpRequest r;
@@ -372,10 +394,17 @@ void HttpServer::serve(int fd, const std::string& peer) {
       if (allowed) res = HttpResponse::error(413, "upload too large (limit " + std::to_string(maxBody_ >> 20) + " MB)");
       keepAlive = false;
       bodyOk = false;
+    } else if (clen > (1 << 20) && !share.take(clen, maxBody_)) {
+      res = HttpResponse::error(503, "another big upload is running; try again when it is done");
+      keepAlive = false;
+      bodyOk = false;
     } else {
+      buf.reserve(clen);
+      // 30 s, plus the time the body takes at 100 kB/s.
+      const auto limit = Clock::now() + std::chrono::seconds(30 + clen / 100000);
       while (buf.size() < clen) {
         ssize_t n = recv(fd, tmp, sizeof tmp, 0);
-        if (n <= 0) return;
+        if (n <= 0 || Clock::now() > limit) return;
         buf.append(tmp, (size_t)n);
       }
       if (buf.size() == clen) r.body = std::move(buf), buf.clear();   // the usual case: no copy of a big upload

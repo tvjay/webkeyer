@@ -89,6 +89,8 @@ struct SdiOutput::Lane : public IDeckLinkVideoOutputCallback {
   struct Slot {
     IDeckLinkMutableVideoFrame* frame = nullptr;
     bool busy = false;
+    bool filled = false;   // holds picture number `seq`, already converted for this output
+    uint64_t seq = 0;
   };
   std::vector<Slot> pool;
   bool yuv = false;  // frames are 8-bit YUV 4:2:2 (the card doesn't take BGRA in this mode)
@@ -446,6 +448,7 @@ void SdiOutput::scheduleNext() {
   std::vector<IDeckLinkVideoBuffer*> bufs(lanes_.size(), nullptr);
   std::vector<uint8_t*> dst(lanes_.size(), nullptr);
   for (size_t i = 0; i < lanes_.size(); ++i) {
+    if (slots[i]->filled && slots[i]->seq == latestSeq_) continue;   // the picture has not changed: it is still in there
     void* p = nullptr;
     if (slots[i]->frame->QueryInterface(IID_IDeckLinkVideoBuffer, (void**)&bufs[i]) == S_OK &&
         bufs[i]->StartAccess(bmdBufferAccessWrite) == S_OK && bufs[i]->GetBytes(&p) == S_OK)
@@ -477,7 +480,11 @@ void SdiOutput::scheduleNext() {
   pool_->run(jobs);
   for (size_t i = 0; i < lanes_.size(); ++i) {
     if (!bufs[i]) continue;
-    if (dst[i]) bufs[i]->EndAccess(bmdBufferAccessWrite);
+    if (dst[i]) {
+      bufs[i]->EndAccess(bmdBufferAccessWrite);
+      slots[i]->filled = true;
+      slots[i]->seq = latestSeq_;
+    }
     bufs[i]->Release();
   }
 

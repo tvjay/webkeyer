@@ -28,7 +28,7 @@ window.addEventListener('unhandledrejection', (e) => {
 
 function withTimeout(p, ms, what) {
   return new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`${what} did not finish within ${ms / 1000} s`)), ms);
+    const t = setTimeout(() => reject(Object.assign(new Error(`${what} did not finish within ${ms / 1000} s`), { timedOut: true })), ms);
     Promise.resolve(p).then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
   });
 }
@@ -177,8 +177,19 @@ const ops = {
 // One queue per layer: a play right after a load waits for the load; other layers aren't held up.
 const queues = new Map();
 
+// A module stays in memory until the page is reloaded, and every upload of a graphic is a new one. After many of
+// them the page is started afresh, once nothing has been loaded and nothing asked for a while.
+const MAX_MODULES = 40;
+let idleTimer;
+function watchIdle() {
+  clearTimeout(idleTimer);
+  if (tags.size >= MAX_MODULES) idleTimer = setTimeout(() => { if (!layers.size) window.wkHost.recycle(); }, 30000);
+}
+
 window.wkHost = {
+  recycle() { report({ event: 'recycle' }); },   // output.html, which has no server side, reloads itself instead
   cmd(c) {
+    clearTimeout(idleTimer);
     const key = c.layer ?? -1;
     const prev = queues.get(key) || Promise.resolve();
     const run = prev.then(async () => {
@@ -188,10 +199,11 @@ window.wkHost = {
         const result = await op(c);
         report({ event: 'reply', id: c.id, ok: true, result: result ?? null });
       } catch (e) {
-        report({ event: 'reply', id: c.id, ok: false, error: String((e && e.message) || e) });
+        report({ event: 'reply', id: c.id, ok: false, error: String((e && e.message) || e), timedOut: !!(e && e.timedOut) });
       }
     });
     queues.set(key, run);
+    run.then(watchIdle);
   },
 };
 

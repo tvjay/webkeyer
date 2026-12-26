@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "libomt.h"
+#include "util.h"
 
 using json = nlohmann::ordered_json;
 
@@ -145,8 +146,20 @@ void OmtOutput::run() {
   af.Channels = 2;
   int64_t frameNo = 0, sent = 0;
   uint64_t seq = 0;   // picture in `buf`
+  FramePacer pacer(rateN_, rateD_);
+  bool idle = false;
   while (!stopReq_) {
     if (tick_) tick_();
+    if (gLib.connections) connections_ = gLib.connections(sender_);
+    ++frames_;
+    // Nobody is receiving: don't compress pictures for no one (see NdiOutput::run).
+    if (gLib.connections && connections_ == 0) {
+      idle = true;
+      pacer.wait();
+      continue;
+    }
+    if (idle && audio_) audio_->start(reader_);
+    idle = false;
     src_(buf, seq);   // premultiplied BGRA as rendered: sent as is, flagged premultiplied
     if (audio_) {
       int64_t upTo = audioSamplesUpTo(++frameNo, rateN_, rateD_);
@@ -160,7 +173,6 @@ void OmtOutput::run() {
       gLib.send(sender_, &af);
     }
     gLib.send(sender_, &f);   // paced: returns after about one frame period
-    if ((++frames_ & 15) == 0 && gLib.connections) connections_ = gLib.connections(sender_);
   }
 }
 

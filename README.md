@@ -66,7 +66,7 @@ OGraf .zip ──upload──► library (/var/lib/webkeyer/graphics)
 
 1. **Output settings** → video format, *Two outputs* (or *Card keyer*), fill and key connectors, **Output on**, Apply.
    Connectors another program is already using (as the DeckLink driver reports) are marked and can't be picked.
-2. **Upload** (or drop) an OGraf `.zip` from OGraf Studio or any OGraf v1 graphic.
+2. **Upload** (or drop) an OGraf `.zip` from OGraf Studio or any OGraf v1 graphic, or a `.png` / `.jpg` picture. A picture becomes a full screen graphic of its own (named after the file) with fade and opacity fields; uploading the same file name again replaces it.
 3. Pick the graphic, set the layer and the fields (built from the graphic's schema), then **Take** (load + play).
    *Take* on a graphic that is already on air updates it in place. **Load** cues it without playing.
    **Update**, **Stop** (animates out), **Clear** (removes it). Multi-step graphics: *Play* again = next step.
@@ -125,7 +125,7 @@ The browser-source page (`output.html`) plays the same layer sounds, so OBS and 
 ## Install (Debian 13)
 
 ```
-sudo apt install ./webkeyer_0.1.4_amd64.deb
+sudo apt install ./webkeyer_0.1.11_amd64.deb
 ```
 
 Needs Blackmagic Desktop Video (`desktopvideo`) and, for GPU WebGL, the NVIDIA Vulkan driver (`nvidia-vulkan-icd`).
@@ -139,7 +139,7 @@ On Debian 13 with g++, cmake, zlib1g-dev, nlohmann-json3-dev, the DeckLink SDK a
 
 ```
 DECKLINK_SDK_DIR=~/LinuxSDK CEF_DIR=~/cef/cef_binary_..._linux64_minimal ./build.sh   # build/dist/
-VERSION=0.1.4 ./packaging/build-deb.sh                                                 # build/webkeyer_0.1.4_amd64.deb
+VERSION=0.1.11 ./packaging/build-deb.sh                                                 # build/webkeyer_0.1.11_amd64.deb
 ```
 
 Run a test copy without installing: `build/dist/webkeyer --port 8401 --state /tmp/wk --www build/dist/www`.
@@ -155,16 +155,14 @@ The DeckLink SDK and CEF are not part of this repository; download them yourself
 | POST | `/api/devices/keyer-profile` | switch the card to full duplex for the card keyer: `{confirm: true, card}` (`card` = `cardId`, only needed with several cards). Answers `restarting: true` when WebKeyer restarts |
 | POST | `/api/devices/dual-profile` | the same, to half duplex for two outputs |
 | GET | `/api/graphics` | library |
-| POST | `/api/graphics?name=file.zip` | the zip as the request body |
+| POST | `/api/graphics?name=file.zip` | the zip as the request body; a name ending in `.png`, `.jpg` or `.jpeg` imports a picture as a full screen graphic |
 | POST | `/api/pages` | add a web page (URL) as a graphic: `{name, url, width, height, x, y, scale, transition: fade\|cut, reloadMinutes, fields}`. `{{field}}` in the url is filled from `fields` (name -> default). The same name replaces the earlier page. It then loads like any graphic (`graphicId` from `/api/graphics`, `kind: "page"`) |
 | DELETE | `/api/graphics/<package>` | |
 | POST | `/api/channels` | add a channel |
 | PUT | `/api/channels/<n>/settings` | `{label, outputEnabled, ndi:{enabled, name}, omt:{enabled, name}, output:{mode, keyMode: dual\|keyer\|fill, fillDevice, keyDevice, premultiplied, keyerLevel}}` |
 | DELETE | `/api/channels/<n>` | |
 | POST | `/api/channels/<n>/layers/<layer>/load` | `{graphicId, data, play}` |
-| POST | `/api/channels/<n>/layers/<layer>/name` | `{name}`: call this layer by name from now on (1-32 letters, digits, `-` `_`, not only digits). An empty name removes it. A name belongs to one layer; reusing it moves it. `load` also takes `layerName` |
-| GET | `/api/channels/<n>/layers/names` | the names in use on this channel and the layer number each points to |
-| GET | `/api/channels/<n>/layers` | every loaded layer: graphic, fields (`data`), `state` (loaded, playing, stopped), `layerName` when it has one |
+| GET | `/api/channels/<n>/layers` | every loaded layer: graphic, fields (`data`), `state` (loaded, playing, stopped) |
 | GET | `/api/channels/<n>/layers/<layer>` | one layer, plus the graphic's field `schema` and `customActions` |
 | POST | `/api/channels/<n>/layers/<layer>/on` | `{data, skipAnimation}`: optional field changes, then bring it on air. Does nothing more if it is already on air |
 | POST | `/api/channels/<n>/layers/<layer>/off` | `{skipAnimation}`: animate out; the graphic stays loaded, `on` brings it back. Does nothing if it is not on air |
@@ -175,7 +173,7 @@ The DeckLink SDK and CEF are not part of this repository; download them yourself
 | POST | `/api/channels/<n>/layers/<layer>/clear` | |
 | POST | `/api/channels/<n>/clear` | clears every layer |
 | GET | `/api/channels/<n>/preview?w=640` | raw RGBA (straight alpha), size in `X-Width` / `X-Height`; add `&since=<X-Frame of the last answer>` to get an empty answer with `X-Unchanged: 1` while the picture is the same |
-| GET | `/api/channels/<n>/mirror?since=0&epoch=` | the commands that rebuild the current picture; used by the browser-source page |
+| GET | `/api/channels/<n>/mirror?since=0&epoch=&wait=` | the commands that rebuild the current picture; with `wait` (ms, at most 10000) the answer comes as soon as there is something new; used by the browser-source page |
 | GET | `/api/health` | short status for monitoring: ok, version, per channel output state and what is on air |
 
 **Browser source (OBS, vMix, ...):** the **Copy URL** button on the control page copies `http://<server>:8400/output.html?channel=<n>`.
@@ -196,9 +194,9 @@ GET /api/channels/1/layers/1/on?headline=Alex%20Morgan        set it and bring l
 GET /api/channels/1/layers/1/off                              take layer 1 off air
 ```
 
-**Layer names:** anywhere a layer number goes in a URL, a name works too (`/api/channels/1/layers/lowerthird/on`, case
-does not matter). Names are kept across restarts (`layernames.json` in the state folder), so they can stay set while the
-layer itself is empty; the layer's graphic is gone after a restart, as before.
+**Layer or graphic name:** anywhere a layer number goes in a URL, the name of the graphic on a layer works too
+(`/api/channels/1/layers/Lower%20third/off`, case does not matter). It answers 404 when no layer holds that graphic
+(so `load` onto an empty layer needs a number) and 409 when more than one does.
 
 Typical sequence for a lower third on layer 1: `load` once (cued, nothing on air), then `on` with the name, `update` for
 the next name while it is on air, `off` when done. `GET /api/channels/<n>/layers/<layer>` lists the field names.

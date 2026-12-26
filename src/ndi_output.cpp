@@ -3,7 +3,6 @@
 #include "ndi_output.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -136,8 +135,21 @@ void NdiOutput::run() {
   std::vector<float> pcm;
   int64_t frameNo = 0, sent = 0;
   uint64_t seq = 0;   // picture in `out`
+  FramePacer pacer(rateN_, rateD_);
+  bool idle = false;
   while (!stopReq_) {
     if (tick_) tick_();
+    // Nobody is receiving: don't copy, convert and compress pictures for no one. The source stays visible on the
+    // network, and the renderer keeps its pace.
+    connections_ = lib->send_get_no_connections(s, 0);
+    ++frames_;
+    if (connections_ == 0) {
+      idle = true;
+      pacer.wait();
+      continue;
+    }
+    if (idle && audio_) audio_->start(reader_);   // sound from now on, not what was played meanwhile
+    idle = false;
     const bool fresh = src_(in, seq);
     if (audio_) {
       int64_t upTo = audioSamplesUpTo(++frameNo, rateN_, rateD_);
@@ -164,7 +176,6 @@ void NdiOutput::run() {
       d[3] = (uint8_t)a;
     }
     lib->send_send_video_v2(s, &vf);   // clocked: returns after one frame period
-    if ((++frames_ & 15) == 0) connections_ = lib->send_get_no_connections(s, 0);
   }
 }
 

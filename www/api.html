@@ -78,7 +78,7 @@ th { color:var(--muted); font-weight:500; font-size:12px; text-transform:upperca
   <a href="#concepts">Channels, layers, graphics</a>
   <a href="#lifecycle">Lifecycle of a graphic</a>
   <a href="#get">Button boxes (GET)</a>
-  <a href="#names">Layer names</a>
+  <a href="#names">Graphic names</a>
   <a href="#try">Try it</a>
   <h4>Reference</h4>
   <a href="#r-system">System</a>
@@ -123,7 +123,7 @@ Each entry has an <code>id</code>. Use it as <code>graphicId</code> below.</li>
 <tr><th>Thing</th><th>What it is</th></tr>
 <tr><td><b>Graphic</b></td><td>An OGraf package (a .zip) in the library. Has an <code>id</code>, a field schema and optional custom actions. Shared by all channels.</td></tr>
 <tr><td><b>Channel</b></td><td>One video picture and its outputs (SDI fill and key, NDI, OMT, browser source). Numbered from 1. Add or remove them with the API.</td></tr>
-<tr><td><b>Layer</b></td><td>A slot on a channel that holds one graphic. Numbered 0 to 99; a higher number is in front. A layer can also have a <a href="#names">name</a>.</td></tr>
+<tr><td><b>Layer</b></td><td>A slot on a channel that holds one graphic. Numbered 0 to 99; a higher number is in front. You can also address it by the <a href="#names">name of the graphic</a> on it.</td></tr>
 </table>
 <p>The picture a channel sends out is all its layers stacked together on a transparent background, so lower thirds, bugs and tickers can sit on different layers and be controlled separately.</p>
 
@@ -148,7 +148,7 @@ Each entry has an <code>id</code>. Use it as <code>graphicId</code> below.</li>
 <p class="note"><b>Typical lower third:</b> <code>load</code> once, then <code>on</code> with the first name, <code>update</code> for the next name while it is on air, <code>off</code> when done.</p>
 
 <h2 id="get">Button boxes: driving a layer with GET</h2>
-<p>Companion, Stream Deck and a plain browser address bar can only make GET requests with no body. Every layer action except <code>load</code> and <code>name</code> also works as GET, with the fields in the query string.</p>
+<p>Companion, Stream Deck and a plain browser address bar can only make GET requests with no body. Every layer action except <code>load</code> also works as GET, with the fields in the query string.</p>
 <pre><code>GET /api/channels/1/layers/1/update?headline=Alex%20Morgan     change one field
 GET /api/channels/1/layers/1/on?headline=Alex%20Morgan         set it and bring layer 1 on air
 GET /api/channels/1/layers/1/off                               take layer 1 off air</code></pre>
@@ -157,16 +157,12 @@ GET /api/channels/1/layers/1/off                               take layer 1 off 
   <li>Values are typed by the graphic's schema, so <code>?size=48</code> becomes a number and <code>?visible=true</code> a boolean. Everything else stays text. A flag with no value (<code>?play</code>) counts as true.</li>
 </ul>
 
-<h2 id="names">Layer names</h2>
-<p>Numbers are easy to mix up on a busy show. Give a layer a name once and use it in any URL in place of the number (case does not matter).</p>
-<pre><code>curl -X POST $BASE/api/channels/1/layers/1/name -d '{"name":"lowerthird"}'
-curl $BASE/api/channels/1/layers/lowerthird/on?headline=Alex%20Morgan</code></pre>
+<h2 id="names">Graphic names</h2>
+<p>A layer is a number. In a URL you can also write the name of the graphic that is on it (case does not matter, spaces as <code>%20</code>).</p>
+<pre><code>curl $BASE/api/channels/1/layers/Lower%20third/off</code></pre>
 <ul>
-  <li>1 to 32 letters, digits, <code>-</code> or <code>_</code>, and not only digits. An empty name removes it.</li>
-  <li>A name belongs to one layer on one channel. Reusing it moves it.</li>
-  <li><code>load</code> also takes <code>"layerName"</code>, so naming and loading is one call.</li>
-  <li>Names survive restarts, even while the layer is empty (the graphic itself does not).</li>
-  <li>See what is in use: <code>GET /api/channels/1/layers/names</code>.</li>
+  <li>404 when no layer holds that graphic, so to <code>load</code> onto an empty layer use its number.</li>
+  <li>409 when the graphic is on more than one layer: use the number.</li>
 </ul>
 
 <h2 id="try">Try it</h2>
@@ -199,12 +195,14 @@ curl $BASE/api/channels/1/layers/lowerthird/on?headline=Alex%20Morgan</code></pr
 <h2 id="r-graphics">Graphics</h2>
 <details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/graphics</span><span class="d">the library</span></summary><div class="body">
 <p>Every graphic in the library with its <code>id</code>, name, field schema, custom actions and step count.</p></div></details>
-<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/graphics?name=<i>file.zip</i></span><span class="d">upload</span></summary><div class="body">
+<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/graphics?name=<i>file.zip</i></span><span class="d">upload a package or picture</span></summary><div class="body">
 <p>Send the .zip as the raw request body. One zip may hold several graphics. Answers <code>{"ok":true,"added":[...]}</code>.</p>
 <pre><code>curl -X POST --data-binary @lower-third.zip "$BASE/api/graphics?name=lower-third.zip"</code></pre>
+<p>A name ending in <code>.png</code>, <code>.jpg</code> or <code>.jpeg</code> imports a picture instead: send the image as the body and it becomes a full screen graphic named after the file (<code>image-&lt;name&gt;</code> package; fields image, fit, fadeMs, opacity). The same file name replaces the earlier image.</p>
+<pre><code>curl -X POST --data-binary @slate.png "$BASE/api/graphics?name=slate.png"</code></pre>
 <p class="note">Uploaded graphics run as JavaScript on the server. Only let trusted people upload, and turn on basic auth on shared networks.</p></div></details>
 <details class="ep"><summary><span class="m DELETE">DELETE</span><span class="path">/api/graphics/<i>package</i></span><span class="d">remove a package</span></summary><div class="body">
-<p>Removes an uploaded package from the library. 404 if there is no such package.</p></div></details>
+<p>Removes an uploaded package from the library and clears every layer, on any channel, that shows one of its graphics (listed in <code>cleared</code> as <code>{channel, layer}</code>). 404 if there is no such package.</p></div></details>
 
 <h2 id="r-audio">Audio</h2>
 <p>Sounds that a layer can play when it comes in or goes out. They are embedded in the SDI fill output and sent with NDI and OMT. Select them per layer with the <code>audio</code> field of <code>load</code>.</p>
@@ -220,7 +218,7 @@ curl $BASE/api/channels/1/layers/lowerthird/on?headline=Alex%20Morgan</code></pr
 <details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels</span><span class="d">add a channel</span></summary><div class="body">
 <p>Creates the lowest free channel number. 409 once <code>maxChannels</code> (config file) is reached.</p></div></details>
 <details class="ep"><summary><span class="m DELETE">DELETE</span><span class="path">/api/channels/<i>n</i></span><span class="d">remove a channel</span></summary><div class="body">
-<p>Stops its outputs and removes it, with its layer names. The last channel cannot be removed (409).</p></div></details>
+<p>Stops its outputs and removes it, The last channel cannot be removed (409).</p></div></details>
 <details class="ep"><summary><span class="m PUT">PUT</span><span class="path">/api/channels/<i>n</i>/settings</span><span class="d">outputs and label</span></summary><div class="body">
 <p>Send the whole settings object. Fields:</p>
 <table>
@@ -237,23 +235,21 @@ curl $BASE/api/channels/1/layers/lowerthird/on?headline=Alex%20Morgan</code></pr
 <tr><td><code>output.background</code></td><td>Color behind the graphics when <code>keyMode</code> is <code>fill</code>, as <code>#rrggbb</code> (default <code>#000000</code>).</td></tr>
 </table>
 <p>Answers <code>{"ok":true,"channel":{...}}</code>, or <code>ok:false</code> with an <code>error</code> and status 409 if the hardware refused (for example an output that another program holds).</p></div></details>
+<details class="ep"><summary><span class="m DELETE">DELETE</span><span class="path">/api/channels/<i>n</i>/log</span><span class="d">empty the error log</span></summary><div class="body"></div></details>
 <details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/clear</span><span class="d">clear every layer</span></summary><div class="body"></div></details>
 
 <h2 id="r-layers">Layers</h2>
-<p>In every URL below, <code><i>layer</i></code> is a number (0 to 99) or a <a href="#names">name</a>. Except for <code>load</code> and <code>name</code>, every action also answers GET with the query string, see <a href="#get">button boxes</a>.</p>
+<p>In every URL below, <code><i>layer</i></code> is a number (0 to 99) or the <a href="#names">name of the graphic</a> on it. Except for <code>load</code>, every action also answers GET with the query string, see <a href="#get">button boxes</a>.</p>
 <details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels/<i>n</i>/layers</span><span class="d">every loaded layer</span></summary><div class="body">
-<p>An array. Each layer: <code>layer</code>, graphic, <code>data</code> (current field values), <code>state</code> (<code>loaded</code>, <code>playing</code>, <code>stopped</code>) and <code>layerName</code> if it has one.</p></div></details>
+<p>An array. Each layer: <code>layer</code>, graphic, <code>data</code> (current field values), <code>state</code> (<code>loaded</code>, <code>playing</code>, <code>stopped</code>).</p></div></details>
 <details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i></span><span class="d">one layer + schema</span></summary><div class="body">
 <p>The same, plus the graphic's field <code>schema</code> and <code>customActions</code>. 404 if nothing is loaded there. This is the quickest way to learn a graphic's field names.</p></div></details>
-<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels/<i>n</i>/layers/names</span><span class="d">names in use</span></summary><div class="body">
-<p>An object mapping each name to its layer number.</p></div></details>
 <details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i>/load</span><span class="d">cue a graphic</span></summary><div class="body">
 <table>
 <tr><th>Body field</th><th>Meaning</th></tr>
 <tr><td><code>graphicId</code></td><td>Required. From <code>/api/graphics</code>.</td></tr>
 <tr><td><code>data</code></td><td>Field values. Missing fields get the schema defaults.</td></tr>
 <tr><td><code>play</code></td><td><code>true</code> to bring it on air at once.</td></tr>
-<tr><td><code>layerName</code></td><td>Name the layer in the same call.</td></tr>
 <tr><td><code>audio</code></td><td><code>{in, out, volume, loop}</code>: a sound for when it comes in and goes out (file names from <code>/api/audio</code>), a volume, and whether the in sound loops until the graphic stops.</td></tr>
 </table>
 <p>Loading onto a layer that already has a graphic replaces it. POST only.</p>
@@ -273,26 +269,24 @@ curl $BASE/api/channels/1/layers/lowerthird/on?headline=Alex%20Morgan</code></pr
 <p>Body: <code>{id, payload}</code>. <code>id</code> is one of the layer's <code>customActions</code> (see <code>GET .../layers/&lt;layer&gt;</code>); <code>payload</code> is whatever that action expects.</p></div></details>
 <details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i>/move</span><span class="d">change stacking order</span></summary><div class="body">
 <p>Body: <code>{"delta": 1}</code> moves the layer one place toward the front, <code>-1</code> toward the back, by swapping with its neighbour. Answers <code>moved:false</code> if there is nothing to swap with.</p></div></details>
-<details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i>/name</span><span class="d">name a layer</span></summary><div class="body">
-<p>Body: <code>{"name":"lowerthird"}</code>. See <a href="#names">Layer names</a>. POST only.</p></div></details>
 <details class="ep"><summary><span class="m POST">POST</span><span class="path">/api/channels/<i>n</i>/layers/<i>layer</i>/clear</span><span class="d">empty the layer</span></summary><div class="body"></div></details>
 <p>Most layer actions answer <code>{"ok":true,"result":...,"layer":{...}}</code> with the layer's new state.</p>
 
 <h2 id="r-preview">Preview and mirror</h2>
 <details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels/<i>n</i>/preview?w=640</span><span class="d">raw picture</span></summary><div class="body">
 <p>The current frame as raw RGBA bytes with straight (not premultiplied) alpha, <code>w</code> pixels wide. The size comes back in the <code>X-Width</code> and <code>X-Height</code> headers. To poll cheaply, pass <code>&amp;since=&lt;X-Frame&gt;</code> from the last answer: while the picture is unchanged you get an empty body with <code>X-Unchanged: 1</code>. 503 before the first frame exists.</p></div></details>
-<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels/<i>n</i>/mirror?since=0&amp;epoch=</span><span class="d">browser-source feed</span></summary><div class="body">
-<p>The commands that rebuild the current picture. This feeds <code>output.html</code>; you normally do not call it yourself.</p></div></details>
+<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels/<i>n</i>/mirror?since=0&amp;epoch=&amp;wait=</span><span class="d">browser-source feed</span></summary><div class="body">
+<p>The commands that rebuild the current picture. With <code>wait</code> (milliseconds, at most 10000) and nothing new, the answer comes as soon as something changes. This feeds <code>output.html</code>; you normally do not call it yourself.</p></div></details>
 <p class="tip note"><b>OBS, vMix and other browser sources:</b> use <code class="base">http://your-server:8400</code><code>/output.html?channel=1</code> as a 1920x1080 browser source. It has a transparent background and mirrors what is on air (it needs the same sign-in if basic auth is on).</p>
 
 <h2 id="errors">Errors</h2>
 <p>An error answer looks like <code>{"error":"no such graphic: abc"}</code> with one of these statuses:</p>
 <table>
 <tr><th>Status</th><th>Usual cause</th></tr>
-<tr><td>400</td><td>Body is not valid JSON, a value has the wrong type, a bad layer name or audio file name, a layer number outside 0 to 99.</td></tr>
-<tr><td>404</td><td>No such channel, layer name, loaded layer, graphic, sound or action.</td></tr>
-<tr><td>405</td><td>Wrong method (<code>load</code> and <code>name</code> need POST).</td></tr>
-<tr><td>409</td><td>The renderer or hardware could not do it: a command failed, an output is busy, channel limit reached, last channel.</td></tr>
+<tr><td>400</td><td>Body is not valid JSON, a value has the wrong type, a bad audio file name, a layer number outside 0 to 99.</td></tr>
+<tr><td>404</td><td>No such channel, loaded layer, graphic, sound or action.</td></tr>
+<tr><td>405</td><td>Wrong method (<code>load</code> needs POST).</td></tr>
+<tr><td>409</td><td>The renderer or hardware could not do it: a command failed, an output is busy, channel limit reached, last channel, a graphic name that is on several layers.</td></tr>
 <tr><td>503</td><td>No preview frame yet.</td></tr>
 </table>
 
@@ -300,16 +294,16 @@ curl $BASE/api/channels/1/layers/lowerthird/on?headline=Alex%20Morgan</code></pr
 <h3>Lower third from a script (Python)</h3>
 <pre><code>import requests
 BASE = "http://your-server:8400"
-L = f"{BASE}/api/channels/1/layers/lowerthird"
+L = f"{BASE}/api/channels/1/layers/1"
 
 requests.post(f"{BASE}/api/channels/1/layers/1/load",
-              json={"graphicId": "&lt;id&gt;", "layerName": "lowerthird"})
+              json={"graphicId": "&lt;id&gt;"})
 requests.post(f"{L}/on",     json={"data": {"headline": "Alex Morgan", "subhead": "Mayor"}})
 requests.post(f"{L}/update", json={"data": {"headline": "Sam Lee"}})   # next name, still on air
 requests.post(f"{L}/off")</code></pre>
 <h3>Stream Deck / Companion button</h3>
 <p>Use a generic HTTP GET action with the URL (spaces as <code>%20</code>):</p>
-<pre><code>http://your-server:8400/api/channels/1/layers/lowerthird/on?headline=Alex%20Morgan&amp;subhead=Mayor</code></pre>
+<pre><code>http://your-server:8400/api/channels/1/layers/1/on?headline=Alex%20Morgan&amp;subhead=Mayor</code></pre>
 <h3>Clear the whole show</h3>
 <pre><code>curl -X POST $BASE/api/channels/1/clear</code></pre>
 <h3>Watch the system from monitoring</h3>
@@ -341,7 +335,6 @@ requests.post(f"{L}/off")</code></pre>
     ['Layer 1 + schema', 'GET', '/api/channels/1/layers/1', ''],
     ['Layer 1 on', 'POST', '/api/channels/1/layers/1/on', '{}'],
     ['Layer 1 off', 'POST', '/api/channels/1/layers/1/off', '{}'],
-    ['Name layer 1', 'POST', '/api/channels/1/layers/1/name', '{"name":"lowerthird"}'],
     ['Load a graphic', 'POST', '/api/channels/1/layers/1/load', '{"graphicId":"<id from /api/graphics>","data":{}}']
   ];
   var m = document.getElementById('tMethod'), p = document.getElementById('tPath'), bd = document.getElementById('tBody'),
