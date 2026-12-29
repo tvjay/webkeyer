@@ -7,7 +7,7 @@ your production switcher as SDI key and fill from a Blackmagic DeckLink card. Th
 OMT with alpha, or to OBS and vMix as a browser source. It runs on Debian 13, and you control it from a web page or the
 HTTP API.
 
-**Mac builds are in testing.** Get the Apple silicon pre-release from the
+**The Mac version is in testing.** Get the Apple silicon DMG from the
 [releases page](https://github.com/tvjay/webkeyer/releases). DeckLink output is verified on Mac
 version 0.1.17. There is no NDI or OMT yet.
 
