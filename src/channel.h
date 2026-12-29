@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "audio.h"
+#include "display_output.h"
 #include "include/cef_client.h"
 #include "ndi_output.h"
 #include "omt_output.h"
@@ -89,6 +90,7 @@ struct ChannelSettings {
   bool outputEnabled = false;
   NdiSettings ndi;
   OmtSettings omt;
+  DisplaySettings display;
   nlohmann::ordered_json toJson() const;
   static ChannelSettings fromJson(const nlohmann::ordered_json& j);
 };
@@ -204,6 +206,7 @@ class Channel : public std::enable_shared_from_this<Channel> {
   SdiOutput output_;
   NdiOutput ndi_;
   OmtOutput omt_;
+  DisplayOutput display_;
   WebStream stream_;
   std::thread idleThread_;
   std::atomic<bool> idleRun_{true};

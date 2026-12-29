@@ -32,7 +32,7 @@ nav a:hover { color:var(--text); background:var(--panel2); }
 nav h4 { margin:14px 8px 4px; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }
 main { padding:24px 28px 120px; min-width:0; max-width:820px; }
 h2 { font-size:22px; margin:44px 0 6px; padding-top:8px; border-top:1px solid var(--line); }
-h2:first-child { margin-top:0; border:0; }
+form > h2:first-child { margin-top:0; border:0; }
 p { margin:8px 0; }
 .lead { font-size:15px; color:#c9cdd6; margin-bottom:16px; }
 .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:6px 16px; margin:12px 0; }
@@ -84,6 +84,7 @@ code { font-family:ui-monospace,Consolas,Menlo,monospace; font-size:.9em; backgr
   <a href="#sdi">SDI output</a>
   <a href="#ndi">NDI</a>
   <a href="#omt">OMT</a>
+  <a href="#display" id="navDisplay" hidden>Display</a>
   <a href="#browser">Browser source</a>
   <h4>Server</h4>
   <a href="#channels">Channels</a>
@@ -135,6 +136,18 @@ code { font-family:ui-monospace,Consolas,Menlo,monospace; font-size:.9em; backgr
   <div class="field"><span class="lbl">OMT output</span><label class="switch"><input type="checkbox" id="sOmt"><span>OMT output on</span></label></div>
   <div class="field"><label for="sOmtName">Source name</label><input type="text" id="sOmtName"></div>
 </div>
+
+<section id="displayBox" hidden>
+<h2 id="display">Display</h2>
+<p class="lead">The picture full screen on a display (HDMI, DisplayPort, USB-C adapter). A display has no alpha, so the fill is drawn over the background color and the key, if you choose a second display, is shown as gray. Mac only.</p>
+<span class="pill" id="dispStat">Display</span>
+<div class="card">
+  <div class="field"><span class="lbl">Display output</span><label class="switch"><input type="checkbox" id="sDisp"><span>Display output on</span></label></div>
+  <div class="field"><label for="sDispFill">Fill display</label><select id="sDispFill"></select></div>
+  <div class="field"><label for="sDispKey">Key display (optional)</label><select id="sDispKey"></select></div>
+</div>
+<p class="note" id="sDispNote"></p>
+</section>
 
 <h2 id="browser">Browser source</h2>
 <p class="lead">For OBS, vMix and similar. Add it as a 1920x1080 browser source. It has a transparent background and shows the finished picture on air, with its sound, a few tenths of a second later. Add <code>&amp;mode=render</code> to the address to have the browser draw the graphics itself instead.</p>
@@ -229,6 +242,7 @@ function renderStatus() {
   setPill($('sdiStat'), c.output.running, s.outputEnabled, c.output.error, 'SDI output');
   setPill($('ndiStat'), c.ndi?.running, s.ndi?.enabled, c.ndi?.error, 'NDI');
   setPill($('omtStat'), c.omt?.running, s.omt?.enabled, c.omt?.error, 'OMT');
+  setPill($('dispStat'), c.display?.running, s.display?.enabled, c.display?.error, 'Display');
   const tabs = state.status.channels.map((x) => h('a', { href: `?channel=${x.id}`, class: x.id === state.channel ? 'on' : '' },
     h('span', { class: 'dot ' + (x.output.running ? 'run' : x.settings.outputEnabled ? 'err' : '') }), x.label));
   const sig = tabs.map((t) => t.outerHTML).join('');   // rebuilt only when something shown changed
@@ -253,6 +267,12 @@ function fillForm() {
   $('sNdiNote').textContent = c.ndi && c.ndi.available === false ? 'This build has no NDI support (build with NDI_SDK_DIR).' : '';
   $('sOmt').checked = !!s.omt?.enabled;
   $('sOmtName').value = s.omt?.name || ''; $('sOmtName').placeholder = `WebKeyer ${s.label || c.id}`;
+  $('displayBox').hidden = $('navDisplay').hidden = c.display?.available === false;   // Mac only
+  const dsp = state.devices?.displays || [];
+  const dOpt = (sel, cur, none) => sel.replaceChildren(h('option', { value: '' }, none), ...dsp.map((d) => h('option', { value: d.id, selected: d.id === cur }, `${d.name} (${d.width}×${d.height}${d.main ? ', main' : ''})`)));
+  dOpt($('sDispFill'), s.display?.fill, 'None'); dOpt($('sDispKey'), s.display?.key, 'None (fill only)');
+  $('sDisp').checked = !!s.display?.enabled;
+  $('sDispNote').textContent = dsp.length ? '' : 'No displays to choose from: display output is available in the Mac app.';
   $('srcUrl').value = new URL(`output.html?channel=${c.id}`, location.href).href;
   $('sDelCh').disabled = state.status.channels.length <= 1;
   $('sAddCh').disabled = state.status.channels.length >= state.status.maxChannels;
@@ -285,13 +305,14 @@ async function save() {
     outputEnabled: $('sEnabled').checked,
     ndi: { enabled: $('sNdi').checked, name: $('sNdiName').value.trim() },
     omt: { enabled: $('sOmt').checked, name: $('sOmtName').value.trim() },
+    display: { enabled: $('sDisp').checked, fill: $('sDispFill').value, key: $('sDispKey').value },
     output: { mode: $('sMode').value, keyMode: keyModeNow(), fillDevice: $('sFill').value,
       keyDevice: keyModeNow() === 'dual' ? $('sKey').value : '', premultiplied: $('sPremul').checked, keyerLevel: +$('sLevel').value, background: $('sBg').value },
   };
   $('sErr').textContent = ''; $('sApply').disabled = true;
   try {
     await api('PUT', `api/channels/${state.channel}/settings`, body);
-    toast(body.outputEnabled || body.ndi.enabled || body.omt.enabled ? 'Saved, output on' : 'Saved, output off');
+    toast(body.outputEnabled || body.ndi.enabled || body.omt.enabled || body.display.enabled ? 'Saved, output on' : 'Saved, output off');
   } catch (e) { $('sErr').textContent = e.message; }
   finally { $('sApply').disabled = false; }
   state.devices = await api('GET', 'api/devices').catch(() => state.devices);

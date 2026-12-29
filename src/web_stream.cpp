@@ -8,6 +8,9 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -32,8 +35,12 @@ struct Encoder {
 };
 const std::vector<Encoder>& encoders() {
   static const std::vector<Encoder> e = {
+#ifdef __APPLE__
+      {"VideoToolbox", {"-c:v", "h264_videotoolbox", "-allow_sw", "1", "-realtime", "1", "-prio_speed", "1", "-b:v", "20M"}},
+#else
       {"GPU (h264_nvenc)", {"-c:v", "h264_nvenc", "-preset", "p3", "-tune", "ull", "-rc", "vbr", "-cq", "20", "-b:v", "0", "-maxrate", "40M",
                             "-bufsize", "8M", "-delay", "0", "-zerolatency", "1"}},
+#endif
       {"CPU (libx264)", {"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-crf", "20", "-maxrate", "40M", "-bufsize", "8M"}},
   };
   return e;
@@ -208,6 +215,35 @@ void fixDecoderDelay(std::string& moov) {
   moov.replace(at, len, sps);
 }
 
+// A pipe that nothing else this program starts holds open.
+bool makePipe(int p[2]) {
+#ifdef __APPLE__
+  if (pipe(p) != 0) return false;
+  for (int i = 0; i < 2; ++i) fcntl(p[i], F_SETFD, FD_CLOEXEC);
+  return true;
+#else
+  return pipe2(p, O_CLOEXEC) == 0;
+#endif
+}
+
+// On a Mac the app brings its own ffmpeg; one from Homebrew will do as well (apps don't get the shell's PATH).
+const std::string& ffmpegPath() {
+  static const std::string path = [] {
+#ifdef __APPLE__
+    char exe[4096];
+    uint32_t n = sizeof exe;
+    std::vector<std::string> tries;
+    if (_NSGetExecutablePath(exe, &n) == 0) tries.push_back(std::filesystem::path(exe).parent_path().string() + "/ffmpeg");
+    tries.push_back("/opt/homebrew/bin/ffmpeg");
+    tries.push_back("/usr/local/bin/ffmpeg");
+    for (auto& t : tries)
+      if (access(t.c_str(), X_OK) == 0) return t;
+#endif
+    return std::string("ffmpeg");
+  }();
+  return path;
+}
+
 void closeFd(int& fd) {
   if (fd >= 0) close(fd);
   fd = -1;
@@ -308,23 +344,29 @@ bool WebStream::spawn(Proc& p, std::vector<std::string> a) {
   argv.push_back(nullptr);
 
   int ip[2] = {-1, -1}, op[2] = {-1, -1};
-  // Close-on-exec: nothing else this program starts may hold these pipes open.
-  int rc = pipe2(ip, O_CLOEXEC) == 0 && pipe2(op, O_CLOEXEC) == 0 ? 0 : errno;
+  int rc = makePipe(ip) && makePipe(op) ? 0 : errno;
   if (rc == 0) {
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_adddup2(&fa, ip[0], 0);
     posix_spawn_file_actions_adddup2(&fa, op[1], 1);
-    posix_spawn_file_actions_addclosefrom_np(&fa, 3);   // e.g. the DeckLink card's
+    short flags = POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
+    // Nothing else is passed on, e.g. the DeckLink card's files.
+#ifdef __APPLE__
+    posix_spawn_file_actions_addinherit_np(&fa, 2);
+    flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+#else
+    posix_spawn_file_actions_addclosefrom_np(&fa, 3);
+#endif
     posix_spawnattr_t at;
     posix_spawnattr_init(&at);
     sigset_t none, all;
     sigemptyset(&none), sigfillset(&all);
     posix_spawnattr_setsigmask(&at, &none);
     posix_spawnattr_setsigdefault(&at, &all);
-    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    posix_spawnattr_setflags(&at, flags);
     pid_t pid = -1;
-    rc = posix_spawnp(&pid, "ffmpeg", &fa, &at, argv.data(), environ);
+    rc = posix_spawnp(&pid, ffmpegPath().c_str(), &fa, &at, argv.data(), environ);
     posix_spawn_file_actions_destroy(&fa);
     posix_spawnattr_destroy(&at);
     if (rc == 0) p.pid = pid;
@@ -339,7 +381,9 @@ bool WebStream::spawn(Proc& p, std::vector<std::string> a) {
   p.in = ip[1], p.out = op[0];
   p.moof.clear(), p.ftyp.clear();
   fcntl(p.in, F_SETFL, O_NONBLOCK);   // a stuck encoder must not hold the thread that writes to it
+#ifdef F_SETPIPE_SZ
   fcntl(p.in, F_SETPIPE_SZ, 1 << 20);
+#endif
   p.reader = std::thread([this, &p] { readLoop(p); });
   return true;
 }

@@ -143,7 +143,31 @@ VERSION=0.1.17 ./packaging/build-deb.sh                                         
 
 Run a test copy without installing: `build/dist/webkeyer --port 8401 --state /tmp/wk --www build/dist/www`.
 
-The DeckLink SDK and CEF are not part of this repository; download them yourself under their own licenses.
+The Linux DeckLink SDK and CEF are not part of this repository; download them yourself under their own licenses.
+
+## macOS (Apple silicon)
+
+WebKeyer also builds as a Mac app: the same control page and renderer, with SDI through a DeckLink card (Blackmagic
+Desktop Video installed) and an extra **Display** output, a full-screen window on any display or adapter (fill on one
+display, optionally the key as gray on a second). NDI and OMT are not built on macOS yet.
+
+Needs the Xcode command line tools, `brew install cmake nlohmann-json` and a CEF "macosarm64 minimal" distribution. The
+DeckLink SDK's Mac include files are in `third_party/decklink`:
+
+```
+CEF_DIR=~/cef/current VERSION=0.1.17 ./build-mac.sh   # build/mac/WebKeyer.app
+```
+
+The browser source's video uses Apple's VideoToolbox encoder through ffmpeg. The app in the DMG has a small ffmpeg inside
+(`tools/ci/build_ffmpeg_mac.sh`); in your own build set `FFMPEG_BIN` to it, or `brew install ffmpeg`. The toolbar shows CPU
+load on a Mac.
+
+GitHub Actions (`.github/workflows/macos.yml`) builds the app and its DMG, and tests it, on every push to `main` that
+changes more than documentation. A tag such as `v0.1.17-macos.1` also makes a draft release with the DMG.
+
+The app has a Dock icon and a menu bar item (open the control page, output settings, quit). Settings and graphics
+live in `~/Library/Application Support/WebKeyer`. The bundle is ad-hoc signed; sign it with a Developer ID and notarize
+it before giving it to others. The web page listens on port 8400 on all interfaces: set an API key (Settings) on a shared network.
 
 ## HTTP API
 
