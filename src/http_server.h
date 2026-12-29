@@ -23,6 +23,16 @@ struct HttpRequest {
   }
 };
 
+// An open WebSocket, server side. Only sends; what the browser sends is read and ignored.
+class WsConn {
+ public:
+  explicit WsConn(int fd) : fd_(fd) {}
+  bool send(bool text, const std::string& data);
+  bool alive();   // false once the browser has closed it
+ private:
+  int fd_;
+};
+
 struct HttpResponse {
   int status = 200;
   std::string contentType = "application/json";
@@ -30,6 +40,7 @@ struct HttpResponse {
   std::string headers;      // extra response headers, each ending in "\r\n"
   std::string file;         // when set, the server streams this file (Range supported) instead of body
   bool cache = false;       // allow caching (static files)
+  std::function<void(WsConn&)> ws;   // when set (and the request asks for one), the connection becomes a WebSocket
   static HttpResponse json(const std::string& j, int status = 200) {
     HttpResponse r;
     r.status = status;

@@ -119,7 +119,7 @@ Sources of sound:
 - **The graphic's own sound**: an OGraf graphic that plays audio itself (an `<audio>` element or Web Audio)
   is captured the same way.
 
-The browser-source page (`output.html`) plays the same layer sounds, so OBS and vMix hear them too.
+The browser-source page (`output.html`) carries the same sound, so OBS and vMix hear it too.
 
 ## Install (Debian 13)
 
@@ -172,12 +172,22 @@ The DeckLink SDK and CEF are not part of this repository; download them yourself
 | POST | `/api/channels/<n>/layers/<layer>/clear` | |
 | POST | `/api/channels/<n>/clear` | clears every layer |
 | GET | `/api/channels/<n>/preview?w=640` | raw RGBA (straight alpha), size in `X-Width` / `X-Height`; add `&since=<X-Frame of the last answer>` to get an empty answer with `X-Unchanged: 1` while the picture is the same |
-| GET | `/api/channels/<n>/mirror?since=0&epoch=&wait=` | the commands that rebuild the current picture; with `wait` (ms, at most 10000) the answer comes as soon as there is something new; used by the browser-source page |
+| GET | `/api/channels/<n>/mirror?since=0&epoch=&wait=` | the commands that rebuild the current picture; with `wait` (ms, at most 10000) the answer comes as soon as there is something new; used by the browser-source page with `mode=render` |
+| GET | `/api/channels/<n>/stream` | WebSocket: the finished picture and sound as fragmented MP4 (H.264 of twice the height, color above and alpha below; AAC); used by the browser-source page |
 | GET | `/api/health` | short status for monitoring: ok, version, per channel output state and what is on air |
 
 **Browser source (OBS, vMix, ...):** the **Copy URL** button on the control page copies `http://<server>:8400/output.html?channel=<n>`.
-Use it as a 1920x1080 browser source; the page has a transparent background and mirrors what is on air. If basic auth is
-on, the source needs the same sign-in.
+Use it as a 1920x1080 browser source; the page has a transparent background. It shows WebKeyer's finished picture, with its
+sound, as video: the same frames the SDI, NDI and OMT outputs carry, a few tenths of a second later. The page makes no data
+calls of its own. If basic auth is on, the source needs the same sign-in.
+
+- `&delay=<ms>` sets how much video the page keeps in hand (200 if left out). More rides out a shaky network.
+- `&mode=render` has the browser draw the graphics itself instead: sharper and without video compression, but separate from
+  the picture on air, and graphics with live data fetch it again.
+
+The video needs `ffmpeg` on the server. It is encoded once for all viewers, on an NVIDIA GPU when there is one (else on the CPU),
+and only while someone is watching. Without ffmpeg, or in a browser that can't play H.264, the page draws the graphics itself.
+`browser` in the status JSON shows the encoder in use and the number of viewers.
 
 The status JSON also carries diagnostics the page does not show: `output.frames`, `late`, `dropped`, `frameWorkUs`
 (time to prepare an output frame), `resyncs`, `pixelFormat`, and `paints` (frames Chromium has drawn).

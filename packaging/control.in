@@ -6,7 +6,7 @@ Priority: optional
 Maintainer: WebKeyer maintainers
 Installed-Size: @SIZE@
 Depends: @DEPENDS@
-Recommends: desktopvideo, nvidia-vulkan-icd
+Recommends: desktopvideo, nvidia-vulkan-icd, ffmpeg
 Description: HTML graphics for live TV: SDI key and fill, NDI and OMT
  WebKeyer plays EBU OGraf graphics and sends them to a production switcher
  as SDI key and fill from a Blackmagic DeckLink card, and over NDI and OMT
