@@ -149,7 +149,7 @@ The DeckLink SDK and CEF are not part of this repository; download them yourself
 
 | Method | Path | Body / notes |
 |---|---|---|
-| GET | `/api/status` | channels with settings, output status, layers |
+| GET | `/api/status` | channels with settings, output status, layers; `gpus`: load, encoder load and memory of the server's NVIDIA GPUs, `cpu`: load of the server's CPU |
 | GET | `/api/devices` | DeckLink outputs, connectors, whether another program is using them; video formats |
 | POST | `/api/devices/keyer-profile` | switch the card to full duplex for the card keyer: `{confirm: true, card}` (`card` = `cardId`, only needed with several cards). Answers `restarting: true` when WebKeyer restarts |
 | POST | `/api/devices/dual-profile` | the same, to half duplex for two outputs |

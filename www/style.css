@@ -26,6 +26,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .pill.plain::before { display: none; }
 .pill.ok { color: var(--text); } .pill.bad { border-color: var(--red); color: #ff9592; } .pill.warn { color: var(--text); }
 .statusdd { position: relative; }
+#gpu, #cpu { font-variant-numeric: tabular-nums; } #gpu[hidden], #cpu[hidden] { display: none; }
 .statusdd summary { cursor: pointer; list-style: none; user-select: none; max-width: 46vw; overflow: hidden; text-overflow: ellipsis; }
 .statusdd summary::-webkit-details-marker { display: none; }
 .statusdd summary::after { content: "▾"; margin-left: 4px; color: var(--muted); font-size: 11px; }

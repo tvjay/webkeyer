@@ -23,7 +23,9 @@
 #include <vector>
 
 #include "channel.h"
+#include "cpu.h"
 #include "devices.h"
+#include "gpu.h"
 #include "graphics.h"
 #include "http_server.h"
 #include "include/cef_app.h"
@@ -738,6 +740,9 @@ void setupRoutes(HttpServer& http) {
                                    {"server", host},
                                    {"maxChannels", gCfg.maxChannels},
                                    {"maxUploadMB", gCfg.maxUploadMB},
+                                   {"gpu", gCfg.gpu},
+                                   {"gpus", gpuStatus()},
+                                   {"cpu", cpuStatus()},
                                    {"channels", chans}}
                                   .dump());
   });
