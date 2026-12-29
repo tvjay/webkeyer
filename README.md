@@ -9,7 +9,7 @@ HTTP API.
 
 **Mac builds are in testing.** Get the Apple silicon pre-release from the
 [releases page](https://github.com/tvjay/webkeyer/releases). DeckLink output is verified on Mac
-version 0.1.4 and not yet retested on 0.1.11. There is no NDI or OMT yet.
+version 0.1.4 and not yet retested since. There is no NDI or OMT yet.
 
 ![WebKeyer control page with a lower third, a scoreboard and a live bug on air](screenshots/webkeyer-control.png)
 
@@ -124,7 +124,7 @@ The browser-source page (`output.html`) carries the same sound, so OBS and vMix 
 ## Install (Debian 13)
 
 ```
-sudo apt install ./webkeyer_0.1.11_amd64.deb
+sudo apt install ./webkeyer_0.1.17_amd64.deb
 ```
 
 Needs Blackmagic Desktop Video (`desktopvideo`) and, for GPU WebGL, the NVIDIA Vulkan driver (`nvidia-vulkan-icd`).
@@ -138,7 +138,7 @@ On Debian 13 with g++, cmake, zlib1g-dev, nlohmann-json3-dev, the DeckLink SDK a
 
 ```
 DECKLINK_SDK_DIR=~/LinuxSDK CEF_DIR=~/cef/cef_binary_..._linux64_minimal ./build.sh   # build/dist/
-VERSION=0.1.11 ./packaging/build-deb.sh                                                 # build/webkeyer_0.1.11_amd64.deb
+VERSION=0.1.17 ./packaging/build-deb.sh                                                 # build/webkeyer_0.1.17_amd64.deb
 ```
 
 Run a test copy without installing: `build/dist/webkeyer --port 8401 --state /tmp/wk --www build/dist/www`.
