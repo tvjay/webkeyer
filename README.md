@@ -9,7 +9,7 @@ HTTP API.
 
 **Mac builds are in testing.** Get the Apple silicon pre-release from the
 [releases page](https://github.com/tvjay/webkeyer/releases). DeckLink output is verified on Mac
-version 0.1.4 and not yet retested since. There is no NDI or OMT yet.
+version 0.1.17. There is no NDI or OMT yet.
 
 ![WebKeyer control page with a lower third, a scoreboard and a live bug on air](screenshots/webkeyer-control.png)
 

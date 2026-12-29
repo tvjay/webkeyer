@@ -10,7 +10,7 @@ WebKeyer 0.1.17 for Macs with Apple silicon (M1 or later, macOS 13 or later).
 **Read this first**
 - The app isn't notarized by Apple, so macOS blocks it the first time. Try to open it once, then go to **System Settings > Privacy & Security** and click **Open Anyway**.
 - NDI and OMT are not in the Mac version yet. It has the DeckLink SDI output, the full-screen Display output and the browser source.
-- DeckLink SDI output is verified on Mac version 0.1.4. It has not been retested with a card since.
+- DeckLink SDI output is verified with a card on this version (needs Blackmagic Desktop Video).
 - The control page is open to your network with no password. Set an API key in Settings on a shared network.
 
 The app includes a small build of [FFmpeg](https://ffmpeg.org) 7.1.6 (LGPL 2.1), made from unmodified source by `tools/ci/build_ffmpeg_mac.sh`.
