@@ -163,7 +163,9 @@ The browser source's video uses Apple's VideoToolbox encoder through ffmpeg. The
 load on a Mac.
 
 GitHub Actions (`.github/workflows/macos.yml`) builds the app and its DMG, and tests it, on every push to `main` that
-changes more than documentation. A tag such as `v0.1.17-macos.1` also makes a draft release with the DMG.
+changes more than documentation. A version tag such as `v0.1.17` also puts the DMG on
+that version's release, next to the Linux package; if there is no release yet, it makes a draft with
+`packaging/release-notes.md`.
 
 The app has a Dock icon and a menu bar item (open the control page, output settings, quit). Settings and graphics
 live in `~/Library/Application Support/WebKeyer`. The bundle is ad-hoc signed; sign it with a Developer ID and notarize

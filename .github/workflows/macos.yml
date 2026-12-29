@@ -1,11 +1,11 @@
 # Builds the Mac app and its DMG, installs it from the DMG and tests it.
-# A tag such as v0.1.11-macos.1 also makes a draft pre-release with the DMG attached.
+# A version tag such as v0.1.18 also puts the DMG on that version's release (a new draft if there is none yet).
 name: macOS
 on:
   push:
     branches: [main]
     paths-ignore: ['**.md', 'screenshots/**']
-    tags: ['v*-macos.*']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
 permissions:
   contents: read
@@ -40,7 +40,12 @@ jobs:
       - name: Build
         run: |
           V=$(sed -n 's/.*VERSION=\([0-9.]*\) .\/build-mac.sh.*/\1/p' README.md | head -1)
-          [ "$GITHUB_REF_TYPE" = tag ] && SUFFIX="${GITHUB_REF_NAME#v"$V"-}" || SUFFIX=dev
+          SUFFIX=dev
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            SUFFIX=mac
+            [ "$GITHUB_REF_NAME" = "v$V" ] || { echo "::error::The tag is $GITHUB_REF_NAME but the README says $V"; exit 1; }
+            grep -qF "WebKeyer-$V-mac.dmg" packaging/release-notes.md || { echo "::error::packaging/release-notes.md is not for $V"; exit 1; }
+          fi
           echo "VERSION=$V" >> "$GITHUB_ENV"; echo "DMG=WebKeyer-$V-$SUFFIX.dmg" >> "$GITHUB_ENV"
           set -o pipefail
           VERSION=$V FFMPEG_BIN=~/ffmpeg-bin/ffmpeg bash build-mac.sh 2>&1 | tee build.log || {
@@ -75,10 +80,7 @@ jobs:
         with:
           name: webkeyer-mac
           path: dl
-      - name: Draft pre-release
+      - name: Add to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          V="${GITHUB_REF_NAME#v}"
-          gh release create "$GITHUB_REF_NAME" dl/out/* --verify-tag --draft --prerelease \
-            --title "WebKeyer ${V%%-*} for macOS (pre-release)" --notes-file packaging/macos/release-notes.md
+        run: bash tools/ci/release_mac.sh "$GITHUB_REF_NAME" dl/out
