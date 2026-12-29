@@ -158,7 +158,7 @@ std::vector<Graphic> GraphicsStore::scanPackage(const std::string& package, std:
       continue;
     }
     g.uploadedAt = meta.value("uploadedAt", (int64_t)0);
-    g.rev = meta.value("rev", 1);
+    g.rev = meta.value("rev", (int64_t)1);
     out.push_back(std::move(g));
   }
   return out;
@@ -237,7 +237,9 @@ bool GraphicsStore::install(const std::string& tmpName, const std::string& pkg, 
     err = m;
     return false;
   };
-  int rev = 1;
+  // The renderer keeps every module it has loaded, by URL, until it restarts. A counter would start over when a
+  // package is deleted and uploaded again and bring the old code back, so the revision is the upload time.
+  int64_t rev = nowMs();
   fs::path dest = fs::path(root_) / pkg;
   {
     std::lock_guard<std::mutex> l(mu_);
