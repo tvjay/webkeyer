@@ -275,9 +275,9 @@ GET /api/channels/1/layers/1/off                               take layer 1 off 
 <h2 id="r-preview">Preview and mirror</h2>
 <details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels/<i>n</i>/preview?w=640</span><span class="d">raw picture</span></summary><div class="body">
 <p>The current frame as raw RGBA bytes with straight (not premultiplied) alpha, <code>w</code> pixels wide. The size comes back in the <code>X-Width</code> and <code>X-Height</code> headers. To poll cheaply, pass <code>&amp;since=&lt;X-Frame&gt;</code> from the last answer: while the picture is unchanged you get an empty body with <code>X-Unchanged: 1</code>. 503 before the first frame exists.</p></div></details>
-<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels/<i>n</i>/mirror?since=0&amp;epoch=&amp;wait=</span><span class="d">browser-source feed</span></summary><div class="body">
+<details class="ep"><summary><span class="m GET">GET</span><span class="path">/api/channels/<i>n</i>/mirror?since=0&amp;epoch=&amp;wait=</span><span class="d">browser-source feed (mode=render)</span></summary><div class="body">
 <p>The commands that rebuild the current picture. With <code>wait</code> (milliseconds, at most 10000) and nothing new, the answer comes as soon as something changes. This feeds <code>output.html</code>; you normally do not call it yourself.</p></div></details>
-<p class="tip note"><b>OBS, vMix and other browser sources:</b> use <code class="base">http://your-server:8400</code><code>/output.html?channel=1</code> as a 1920x1080 browser source. It has a transparent background and mirrors what is on air (it needs the same sign-in if basic auth is on).</p>
+<p class="tip note"><b>OBS, vMix and other browser sources:</b> use <code class="base">http://your-server:8400</code><code>/output.html?channel=1</code> as a 1920x1080 browser source. It shows the finished picture as video; add <code>&amp;mode=render</code> to have the browser draw the graphics itself, or <code>&amp;delay=400</code> (milliseconds, 200 if left out) for a shaky network. It has a transparent background and mirrors what is on air (it needs the same sign-in if basic auth is on).</p>
 
 <h2 id="errors">Errors</h2>
 <p>An error answer looks like <code>{"error":"no such graphic: abc"}</code> with one of these statuses:</p>

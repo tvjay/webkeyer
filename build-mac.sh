@@ -5,6 +5,8 @@
 #   DECKLINK_SDK_DIR  Blackmagic DeckLink SDK folder (contains Mac/include), default third_party/decklink
 #   CEF_DIR           CEF binary distribution "macosarm64 minimal" (default ~/cef/current)
 #   VERSION           version string (default dev)
+#   FFMPEG_BIN        an ffmpeg to put in the app (tools/ci/build_ffmpeg_mac.sh makes one); without it the app looks
+#                     for Homebrew's, which the browser source's video needs
 # Needs: Xcode command line tools, cmake, nlohmann-json (brew install cmake nlohmann-json).
 set -euo pipefail
 export PATH="/opt/homebrew/bin:$PATH"
@@ -43,6 +45,13 @@ for p in ${PIDS[@]+"${PIDS[@]}"}; do wait "$p" || { echo "compile failed"; exit 
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 clang++ -arch arm64 "${OBJS[@]}" "$WRAPPER" -framework Cocoa -framework QuartzCore -framework CoreFoundation -lz -lpthread -o "$APP/Contents/MacOS/webkeyer"
+
+rm -f "$APP/Contents/MacOS/ffmpeg"
+if [ -n "${FFMPEG_BIN:-}" ]; then
+  cp "$FFMPEG_BIN" "$APP/Contents/MacOS/ffmpeg"
+  [ ! -f "$(dirname "$FFMPEG_BIN")/COPYING.LGPLv2.1" ] || cp "$(dirname "$FFMPEG_BIN")/COPYING.LGPLv2.1" "$APP/Contents/Resources/ffmpeg-LICENSE.txt"
+  codesign --force --sign - "$APP/Contents/MacOS/ffmpeg"
+fi
 
 # Chromium helper processes: the same small program in five bundles, as CEF expects.
 if [ ! -f "$OUT/helper" ] || [ src/mac/mac_helper.cpp -nt "$OUT/helper" ] || [ build-mac.sh -nt "$OUT/helper" ]; then

@@ -3,65 +3,29 @@
 <head>
 <meta charset="utf-8">
 <title>WebKeyer output</title>
-<!-- Browser-source page for OBS, vMix and similar: mirrors this channel's graphics on a transparent
-     background. Use  http://<server>:8400/output.html?channel=1  at 1920x1080. -->
+<!-- Browser-source page for OBS, vMix and similar, on a transparent background:
+     http://<server>:8400/output.html?channel=1  at 1920x1080.
+     It shows WebKeyer's finished picture as video. Add &mode=render to have this browser draw the graphics
+     itself instead: sharper and without video compression, but separate from the picture on air. -->
 <style>
   html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; width: 100%; height: 100%; }
   #stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  #picture { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  video { position: absolute; width: 2px; height: 2px; opacity: 0.01; pointer-events: none; }
 </style>
 <link rel="stylesheet" href="stage.css">
 </head>
 <body>
 <div id="stage"></div>
 <script type="module">
-  await import('./render/render.js');
-  const stage = document.getElementById('stage');
   const q = new URLSearchParams(location.search);
   const channel = parseInt(q.get('channel') || '1', 10) || 1;
-  // Fit the 1920x1080 stage to whatever size the browser source has.
-  const fit = () => { stage.style.transform = `scale(${innerWidth / 1920}, ${innerHeight / 1080})`; };
-  addEventListener('resize', fit); fit();
-
-  // Up to three open pages let the server hold the answer until something happens. A browser allows only a few
-  // connections per server and OBS shares them between its sources, so with more pages open they ask 10 times a second.
-  const others = new Map(), me = Math.random();
-  const bc = new BroadcastChannel('webkeyer-output');
-  bc.onmessage = (e) => others.set(e.data, Date.now());
-  setInterval(() => bc.postMessage(me), 1000);
-  bc.postMessage(me);
-  const crowded = () => {
-    for (const [id, t] of others) if (Date.now() - t > 5000) others.delete(id);
-    return others.size >= 3;
-  };
-  window.wkHost.recycle = () => location.reload();
-
-  let since = 0, epoch = '', first = true, nextId = 0;
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  let failures = 0;
-  while (true) {
-    let pause = 100;
-    try {
-      const wait = first || crowded() ? 0 : 5000, asked = performance.now();
-      const r = await fetch(`api/channels/${channel}/mirror?since=${since}&epoch=${encodeURIComponent(epoch)}&wait=${wait}`, { cache: 'no-store', signal: AbortSignal.timeout(20000) });
-      if (!r.ok) throw new Error(r.status);
-      const j = await r.json();
-      if (j.reset && !first) { location.reload(); await sleep(60000); }
-      const replay = first;   // late join: show the current picture without playing the animations
-      epoch = j.epoch;
-      for (const c of j.cmds) {
-        const cmd = { ...c, id: 'm' + (++nextId) };
-        if (cmd.url) { const u = new URL(cmd.url, location.href); cmd.url = u.pathname + u.search; }
-        if (replay && cmd.op !== 'load') cmd.skipAnimation = true;
-        window.wkHost.cmd(cmd);
-        since = Math.max(since, c.seq);
-      }
-      since = Math.max(since, j.seq);
-      first = false;
-      failures = 0;
-      if (wait && (j.cmds.length || performance.now() - asked > 1000)) pause = 0;
-    } catch (e) { failures++; /* server not reachable: keep what is on screen and retry */ }
-    await sleep(failures ? Math.min(5000, 250 * failures) : pause);
-  }
+  const render = async () => (await import('./output-render.js')).start(channel);
+  if (q.get('mode') === 'render') await render();
+  else (await import('./output-canvas.js')).start(channel, (why) => {
+    console.warn('WebKeyer: no video of the picture (' + why + '), drawing the graphics here instead');
+    render();
+  });
 </script>
 </body>
 </html>

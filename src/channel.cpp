@@ -147,9 +147,26 @@ Channel::Channel(int id, ChannelSettings s, int httpPort) : id_(id), port_(httpP
   output_.setAudio(&audio_);
   ndi_.setAudio(&audio_);
   omt_.setAudio(&audio_);
+  stream_.configure(
+      &audio_,
+      [this](std::vector<uint8_t>& dst, uint64_t& seq) {
+        std::lock_guard<std::mutex> l(frameMu_);
+        if (seq == frameSeq_) return false;
+        seq = frameSeq_;
+        if (dst.size() == frame_.size()) memcpy(dst.data(), frame_.data(), dst.size());
+        else std::fill(dst.begin(), dst.end(), 0);
+        return true;
+      },
+      [this] {
+        std::lock_guard<std::mutex> l(mu_);
+        const VideoMode* m = findVideoMode(s_.output.mode);
+        return m ? WebStream::Format{m->width, m->height, (int)m->timeScale, (int)m->frameDuration} : WebStream::Format{width_, height_, 25, 1};
+      },
+      [this] { noteViewer(); });   // with every output off, the idle clock draws for it
 }
 
 Channel::~Channel() {
+  stream_.stop();
   idleRun_ = false;
   if (idleThread_.joinable()) idleThread_.join();
   output_.stop();
@@ -588,6 +605,7 @@ json Channel::status() const {
   j["ndi"] = ndi_.status();
   j["omt"] = omt_.status();
   j["display"] = display_.status();
+  j["browser"] = stream_.status();
   return j;
 }
 

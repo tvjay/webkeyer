@@ -15,7 +15,7 @@ struct Graphic {
   std::string manifestFile;
   nlohmann::ordered_json manifest;
   int64_t uploadedAt = 0;  // ms since epoch
-  int rev = 0;             // bumped on every upload, used to defeat module caching
+  int64_t rev = 0;         // different for every upload (even after a delete), used to defeat module caching
   std::string baseUrl() const;  // "/graphics/<package>/<dir>/"
   std::string mainUrl() const;
   nlohmann::ordered_json toJson() const;

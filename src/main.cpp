@@ -23,7 +23,9 @@
 #include <vector>
 
 #include "channel.h"
+#include "cpu.h"
 #include "devices.h"
+#include "gpu.h"
 #include "graphics.h"
 #include "http_server.h"
 #include "include/cef_app.h"
@@ -555,6 +557,19 @@ HttpResponse channelsHandler(const HttpRequest& r) {
     res.headers += "X-Width: " + std::to_string(ow) + "\r\nX-Height: " + std::to_string(oh) + "\r\n";
     return res;
   }
+  if (what == "stream" && r.method == "GET") {
+    HttpResponse res;
+    res.ws = [ch](WsConn& c) {
+      auto v = ch->stream().join();
+      std::shared_ptr<const WebStream::Msg> m;
+      while (!gQuit && !ch->browserClosed() && c.alive()) {
+        const int got = ch->stream().next(*v, m, 500);
+        if (got < 0 || (got > 0 && !c.send(m->text, m->data))) break;
+      }
+      ch->stream().leave(v);
+    };
+    return res;
+  }
   if (what == "mirror" && r.method == "GET") {
     uint64_t since = r.query.count("since") ? strtoull(r.query.at("since").c_str(), nullptr, 10) : 0;
     std::string epoch = r.query.count("epoch") ? r.query.at("epoch") : "";
@@ -734,6 +749,9 @@ void setupRoutes(HttpServer& http) {
                                    {"server", host},
                                    {"maxChannels", gCfg.maxChannels},
                                    {"maxUploadMB", gCfg.maxUploadMB},
+                                   {"gpu", gCfg.gpu},
+                                   {"gpus", gpuStatus()},
+                                   {"cpu", cpuStatus()},
                                    {"channels", chans}}
                                   .dump());
   });

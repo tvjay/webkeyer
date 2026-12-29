@@ -58,9 +58,28 @@ async function refreshOnce() {
   const s = state.status;
   $('server').textContent = s.version;
   if (!s.channels.find((c) => c.id === state.channel)) state.channel = s.channels[0]?.id ?? 1;
+  renderLoad(s);
   renderTabs();
   renderOutStatus();
   renderLayers();
+}
+
+// Load of the processor that does the work: the GPU, or the CPU when WebKeyer is set to it ("gpu": false) or there
+// is no NVIDIA GPU. Both when the output page's video is encoded on the CPU. It is the whole server's load, shared
+// with whatever else runs on it.
+function renderLoad(s) {
+  const gpus = s.gpu ? s.gpus || [] : [];
+  const cpu = s.cpu?.load !== undefined && (!gpus.length || s.channels.some((c) => c.browser?.encoder?.startsWith('CPU'))) ? s.cpu : null;
+  const pill = (el, text, load, title) => {
+    el.hidden = !text;
+    el.textContent = text;
+    el.className = `pill ${load >= 90 ? 'warn' : 'ok'}`;
+    el.title = `${title}\nAll programs on this server together`;
+  };
+  pill($('gpu'), gpus.map((g) => `GPU ${g.load}%${g.encoder !== undefined ? ` · NVENC ${g.encoder}%` : ''}`).join(' | '),
+    Math.max(0, ...gpus.map((g) => Math.max(g.load, g.encoder || 0))),
+    gpus.map((g) => [`${g.name}: ${g.load}% load`, g.encoder !== undefined && `NVENC video encoder ${g.encoder}%`, g.memoryTotalMB && `memory ${g.memoryUsedMB} of ${g.memoryTotalMB} MB`].filter(Boolean).join(', ')).join('\n'));
+  pill($('cpu'), cpu ? `CPU ${cpu.load}%` : '', cpu?.load, cpu ? `CPU: ${cpu.load}% of ${cpu.threads} threads` : '');
 }
 
 function renderTabs() {

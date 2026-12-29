@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -22,6 +23,9 @@
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0  // macOS: SIGPIPE is ignored for the whole process (see listenTcp)
+#endif
+#ifndef MSG_MORE
+#define MSG_MORE 0
 #endif
 #ifndef SOCK_CLOEXEC
 #define SOCK_CLOEXEC 0
@@ -99,6 +103,47 @@ std::string base64Decode(const std::string& in) {
   return out;
 }
 
+std::string base64Encode(const uint8_t* p, size_t n) {
+  static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string o;
+  for (size_t i = 0; i < n; i += 3) {
+    uint32_t v = (uint32_t)p[i] << 16 | (i + 1 < n ? p[i + 1] << 8 : 0) | (i + 2 < n ? p[i + 2] : 0);
+    o += tbl[v >> 18], o += tbl[v >> 12 & 63];
+    o += i + 1 < n ? tbl[v >> 6 & 63] : '=';
+    o += i + 2 < n ? tbl[v & 63] : '=';
+  }
+  return o;
+}
+
+// SHA-1, which the WebSocket handshake (RFC 6455) asks for; not used for anything secret.
+std::string sha1Base64(std::string m) {
+  uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+  const uint64_t bits = (uint64_t)m.size() * 8;
+  m += (char)0x80;
+  while (m.size() % 64 != 56) m += '\0';
+  for (int i = 7; i >= 0; --i) m += (char)(bits >> (8 * i));
+  auto rol = [](uint32_t v, int n) { return v << n | v >> (32 - n); };
+  for (size_t o = 0; o < m.size(); o += 64) {
+    uint32_t w[80];
+    for (int i = 0; i < 16; ++i) {
+      const uint8_t* p = (const uint8_t*)&m[o + (size_t)i * 4];
+      w[i] = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+    }
+    for (int i = 16; i < 80; ++i) w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 80; ++i) {
+      const uint32_t f = i < 20 ? (b & c) | (~b & d) : i < 40 ? b ^ c ^ d : i < 60 ? (b & c) | (b & d) | (c & d) : b ^ c ^ d;
+      const uint32_t k = i < 20 ? 0x5A827999 : i < 40 ? 0x6ED9EBA1 : i < 60 ? 0x8F1BBCDC : 0xCA62C1D6;
+      const uint32_t t = rol(a, 5) + f + e + k + w[i];
+      e = d, d = c, c = rol(b, 30), b = a, a = t;
+    }
+    h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e;
+  }
+  uint8_t out[20];
+  for (int i = 0; i < 20; ++i) out[i] = (uint8_t)(h[i / 4] >> (24 - 8 * (i % 4)));
+  return base64Encode(out, 20);
+}
+
 bool constEq(const std::string& a, const std::string& b) {
   unsigned char d = a.size() != b.size();
   for (size_t i = 0; i < std::max(a.size(), b.size()); ++i)
@@ -173,6 +218,28 @@ std::string jsonEscape(const std::string& s) {
 }
 
 }  // namespace
+
+bool WsConn::send(bool text, const std::string& data) {
+  uint8_t h[10] = {(uint8_t)(0x80 | (text ? 1 : 2))};
+  size_t n = 2;
+  if (data.size() < 126) h[1] = (uint8_t)data.size();
+  else if (data.size() < 65536) h[1] = 126, h[2] = (uint8_t)(data.size() >> 8), h[3] = (uint8_t)data.size(), n = 4;
+  else {
+    h[1] = 127, n = 10;
+    for (int i = 0; i < 8; ++i) h[2 + i] = (uint8_t)((uint64_t)data.size() >> (56 - 8 * i));
+  }
+  if (::send(fd_, h, n, MSG_NOSIGNAL | MSG_MORE) != (ssize_t)n) return false;
+  return sendAll(fd_, data);
+}
+
+bool WsConn::alive() {
+  char b[4096];
+  for (;;) {
+    ssize_t n = recv(fd_, b, sizeof b, MSG_DONTWAIT);
+    if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+    if (n == 0 || (b[0] & 0x0f) == 8) return false;
+  }
+}
 
 HttpResponse HttpResponse::error(int status, const std::string& msg) {
   return json("{\"error\":\"" + jsonEscape(msg) + "\"}", status);
@@ -427,6 +494,26 @@ void HttpServer::serve(int fd, const std::string& peer) {
     }
 
     if (bodyOk && allowed) res = safeDispatch(r);
+
+    if (res.ws) {
+      // Browsers let any site open a WebSocket to any server, so only pages from this server may.
+      std::string origin = r.header("origin");
+      size_t sep = origin.find("://");
+      if (sep != std::string::npos) origin.erase(0, sep + 3);
+      const std::string key = r.header("sec-websocket-key");
+      if (lower(r.header("upgrade")) != "websocket" || key.empty()) res = HttpResponse::error(400, "open this address as a WebSocket");
+      else if (!origin.empty() && lower(origin) != lower(r.header("host"))) res = HttpResponse::error(403, "wrong origin");
+      else {
+        int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        if (!sendAll(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " +
+                             sha1Base64(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11") + "\r\n\r\n"))
+          return;
+        WsConn c(fd);
+        res.ws(c);
+        return;
+      }
+    }
 
     std::string conn = keepAlive ? "keep-alive" : "close";
     std::string cache = dateHeader() + (res.cache ? "Cache-Control: no-cache\r\n" : "Cache-Control: no-store\r\n");

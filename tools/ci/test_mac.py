@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Starts the installed Mac app and checks it through its HTTP API: test_mac.py <WebKeyer.app> <version>"""
-import io, json, os, signal, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request, zipfile
+import base64, io, json, os, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request, zipfile
 
 APP, VERSION, PORT = sys.argv[1], sys.argv[2], 8411
 BASE = f"http://127.0.0.1:{PORT}/"
@@ -104,6 +104,111 @@ def wait_pixel(fx, fy, ok, secs=8):
     return px
 
 
+class Ws:
+    """A small WebSocket client: only what the tests need."""
+
+    def __init__(self, port, path):
+        self.s = socket.create_connection(("127.0.0.1", port), 10)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.s.sendall((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            head += self.need(1)
+        if b" 101 " not in head.split(b"\r\n")[0]:
+            raise RuntimeError(head.decode(errors="replace"))
+
+    def need(self, n):
+        b = b""
+        while len(b) < n:
+            c = self.s.recv(n - len(b))
+            if not c:
+                raise EOFError("connection closed")
+            b += c
+        return b
+
+    def recv(self):
+        data = b""
+        while True:
+            a, n = self.need(2)
+            n &= 127
+            if n == 126:
+                n, = struct.unpack(">H", self.need(2))
+            elif n == 127:
+                n, = struct.unpack(">Q", self.need(8))
+            data += self.need(n)
+            if a & 128:
+                return data.decode() if a & 15 == 1 else data
+
+    def send(self, text):
+        b = text.encode()
+        head = bytes([129, 128 | (n if (n := len(b)) < 126 else 126)]) + (struct.pack(">H", n) if n >= 126 else b"")
+        self.s.sendall(head + bytes(4) + b)
+
+    def close(self):
+        self.s.close()
+
+
+def stream_test():
+    ws = Ws(PORT, "/api/channels/1/stream")
+    hello = json.loads(ws.recv())
+    check("output page video starts", "video" in hello, hello)
+    ws.recv(), ws.recv()
+    n, first = {"v": 0, "a": 0}, None
+    t = time.time()
+    while time.time() - t < 6:
+        kind = chr(ws.recv()[0])
+        if time.time() - t > 2:   # past the start
+            first = first or time.time()
+            n[kind] += 1
+    secs = time.time() - first
+    want = channel()["fps"]
+    check("output page video keeps the frame rate", n["v"] / secs > want * 0.9 and n["a"] > 0, f"{n['v'] / secs:.1f} of {want:.2f} fps, {n['a'] / secs:.1f} sound pieces a second")
+    st = channel()["browser"]
+    note(f"stream: {st}")
+    ws.close()
+    page_test()
+
+
+def page_test():
+    exe = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    if not os.path.exists(exe):
+        return note("SKIP output page in Chrome: not installed")
+    prof = tempfile.mkdtemp()
+    c = subprocess.Popen([exe, "--headless=new", "--remote-debugging-port=9333", f"--user-data-dir={prof}", "--no-first-run", "--mute-audio",
+                          "--autoplay-policy=no-user-gesture-required", "--window-size=960,540", "--force-device-scale-factor=1",
+                          BASE + "output.html?channel=1&delay=400"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        target, t = None, time.time()
+        while not target and time.time() - t < 30:
+            time.sleep(0.5)
+            try:
+                target = next((x for x in json.loads(urllib.request.urlopen("http://127.0.0.1:9333/json").read()) if "output.html" in x["url"]), None)
+            except OSError:
+                pass
+        ws = Ws(9333, "/" + target["webSocketDebuggerUrl"].split("/", 3)[3])
+        ws.s.settimeout(40)
+        # The picture as the page drew it: solid, half transparent, empty; read right after it was painted.
+        js = """(async()=>{const w=ms=>new Promise(r=>setTimeout(r,ms));for(let i=0;i<60&&!(window.wkOutput&&wkOutput.shown>30);i++)await w(250);
+        const a=wkOutput.shown,t=performance.now();await w(3000);const fps=(wkOutput.shown-a)/(performance.now()-t)*1000;
+        const p=document.querySelector('#picture'),c=document.createElement('canvas');c.width=192;c.height=108;const g=c.getContext('2d');let px=[];
+        for(let i=0;i<120&&!(px[0]&&px[0][3]);i++){await new Promise(r=>requestAnimationFrame(r));if(!p)break;g.clearRect(0,0,192,108);g.drawImage(p,0,0,192,108);px=[[19,54],[57,54],[150,54]].map(q=>[...g.getImageData(q[0],q[1],1,1).data])}
+        return{canvas:!!p,fps:Math.round(fps),px,calls:performance.getEntriesByType('resource').map(r=>new URL(r.name).pathname).filter(x=>x.startsWith('/api/')||x.startsWith('/graphics/'))}})()"""
+        ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {"expression": js, "awaitPromise": True, "returnByValue": True}}))
+        while True:
+            m = json.loads(ws.recv())
+            if m.get("id") == 1:
+                break
+        r = m["result"]["result"].get("value") or m
+        px = r.get("px") or [[0] * 4] * 3
+        check("output page shows the finished picture", r.get("canvas") and px[0][1] > 235 and px[0][0] < 25 and px[0][3] > 245 and 110 < px[1][3] < 146 and px[2][3] < 6, r)
+        check("output page makes no data calls", r.get("calls") == [], r.get("calls"))
+    finally:
+        c.terminate()
+        c.wait(10)
+        shutil.rmtree(prof, ignore_errors=True)
+
+
 def display_test():
     s, d = api("GET", "devices")
     disp = d.get("displays", [])
@@ -177,6 +282,10 @@ def main():
     display_test()
     play.join()
     check("10 second intro succeeds", res["play"] == 200, f"{res['took']:.1f} s")
+    stream_test()
+    time.sleep(1)
+    s, st = api("GET", "status")
+    check("CPU load for the toolbar", 0 <= st["cpu"].get("load", -1) <= 100 and st["gpus"] == [], (st["cpu"], st["gpus"]))
     api("POST", "channels/1/layers/1/off")
     px = wait_pixel(0.1, 0.5, lambda q: q[3] == 0)
     check("graphic goes off", px and px[3] == 0, px)

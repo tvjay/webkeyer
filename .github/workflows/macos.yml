@@ -30,13 +30,19 @@ jobs:
             echo "$CEF_SHA1  cef.tar.xz" | shasum -a 1 -c -
             tar xf cef.tar.xz && rm cef.tar.xz && mv "$CEF_NAME" current
           fi
+      - uses: actions/cache@v4
+        with:
+          path: ~/ffmpeg-bin
+          key: ffmpeg-${{ hashFiles('tools/ci/build_ffmpeg_mac.sh') }}
+      - name: Build ffmpeg (only what the browser source needs)
+        run: "[ -x ~/ffmpeg-bin/ffmpeg ] || bash tools/ci/build_ffmpeg_mac.sh ~/ffmpeg-bin"
       - name: Build
         run: |
-          V=$(sed -n 's/.*webkeyer_\([0-9.]*\)_amd64.deb.*/\1/p' README.md | head -1)
+          V=$(sed -n 's/.*VERSION=\([0-9.]*\) .\/build-mac.sh.*/\1/p' README.md | head -1)
           [ "$GITHUB_REF_TYPE" = tag ] && SUFFIX="${GITHUB_REF_NAME#v"$V"-}" || SUFFIX=dev
           echo "VERSION=$V" >> "$GITHUB_ENV"; echo "DMG=WebKeyer-$V-$SUFFIX.dmg" >> "$GITHUB_ENV"
           set -o pipefail
-          VERSION=$V bash build-mac.sh 2>&1 | tee build.log || {
+          VERSION=$V FFMPEG_BIN=~/ffmpeg-bin/ffmpeg bash build-mac.sh 2>&1 | tee build.log || {
             echo "::error title=build::$(grep -E 'error:|not found|failed' build.log | head -15 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
       - name: Make the DMG
         run: |

@@ -24,6 +24,7 @@
 #include "ndi_output.h"
 #include "omt_output.h"
 #include "sdi_output.h"
+#include "web_stream.h"
 
 class Channel;
 
@@ -115,6 +116,7 @@ class Channel : public std::enable_shared_from_this<Channel> {
   double fps() const;
   bool browserClosed() const { return closed_; }   // removed channel whose browser is gone: safe to free
   nlohmann::ordered_json status() const;
+  WebStream& stream() { return stream_; }   // the finished picture as video, for the browser-source page
   void clearLog();  // empty the error log shown on the main page
   std::vector<std::pair<std::string, std::string>> claims() const { return output_.claims(); }
 
@@ -205,6 +207,7 @@ class Channel : public std::enable_shared_from_this<Channel> {
   NdiOutput ndi_;
   OmtOutput omt_;
   DisplayOutput display_;
+  WebStream stream_;
   std::thread idleThread_;
   std::atomic<bool> idleRun_{true};
 };
